@@ -1,11 +1,5 @@
 import type { Extension } from "@earendil-works/pi-durable";
-import { DEFAULT_ANSWERS, type Field, type Fields, type ValuesOf } from "./fields.ts";
-
-/** A problem a check found, pointed at a field. */
-export type Problem = {
-  field?: string;
-  problem: string;
-};
+import { DEFAULT_ANSWERS, type Fields, type Node, type Values } from "./schema.ts";
 
 /** What tool code gets besides its input. */
 export interface ToolContext {
@@ -19,7 +13,7 @@ export interface ToolContext {
 export interface ToolDefinition<I extends Fields = Fields, O = unknown> {
   readonly description: string;
   readonly input: I;
-  readonly run: (input: ValuesOf<I>, ctx: ToolContext) => O | Promise<O>;
+  readonly run: (input: Values<I>, ctx: ToolContext) => O | Promise<O>;
 }
 
 /** A tool the agent can call. Its code runs in the host, outside the sandbox. */
@@ -49,18 +43,20 @@ export interface CompactionSettings {
   readonly backgroundTokens?: number;
 }
 
-export interface AgentDefinition<A extends Fields = Fields, M extends Fields = Fields> {
+type AnswersOf<M extends Fields> = Node<any, any> | ((input: { metadata: Values<M> }) => Node<any, any>);
+
+export interface AgentDefinition<A extends AnswersOf<M> = AnswersOf<any>, M extends Fields = Fields> {
   readonly name: string;
   /** The build of this agent's code, such as a commit. Without it, the core fingerprints the definition. */
   readonly version?: string;
-  /** `provider/model`, for example `anthropic/claude-sonnet-5-5` or `openrouter/anthropic/claude-sonnet-5-5`. */
+  /** `provider/model`, for example `anthropic/claude-sonnet-5-5` or `openrouter/meta/muse-ember`. */
   readonly model: string;
   readonly instructions: string;
   readonly metadata?: M;
+  /** The answer's schema: a `schema.group`, or a function of the metadata that returns one. */
   readonly answers?: A;
-  readonly checks?: (input: { answers: ValuesOf<A>; metadata: ValuesOf<M> }) => readonly Problem[] | Promise<readonly Problem[]>;
   readonly tools?: Record<string, ToolDefinition<any, any>>;
-  readonly completion?: (input: { answers: ValuesOf<A>; metadata: ValuesOf<M> }) => Completion;
+  readonly completion?: (input: { answers: RuleOf<A>; metadata: Values<M> }) => Completion;
   /** Turns one run may take. Default 50. */
   readonly turnLimit?: { readonly turns: number };
   readonly sandbox?: { readonly size?: SandboxSize; readonly network?: Network };
@@ -70,9 +66,11 @@ export interface AgentDefinition<A extends Fields = Fields, M extends Fields = F
   readonly extensions?: readonly Extension[];
 }
 
-export type Agent = AgentDefinition<Fields, Fields> & { readonly answers: Fields; readonly metadata: Fields };
+type RuleOf<A> = A extends Node<any, infer R> ? R : A extends (...args: any[]) => Node<any, infer R> ? R : unknown;
 
-export function defineAgent<A extends Fields = typeof DEFAULT_ANSWERS, M extends Fields = {}>(definition: AgentDefinition<A, M>): AgentDefinition<A, M> {
+export type Agent = AgentDefinition<AnswersOf<Fields>, Fields> & { readonly answers: AnswersOf<Fields>; readonly metadata: Fields };
+
+export function defineAgent<A extends AnswersOf<M> = typeof DEFAULT_ANSWERS, M extends Fields = {}>(definition: AgentDefinition<A, M>): AgentDefinition<A, M> {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(definition.name)) throw new Error(`Agent name "${definition.name}" must be lowercase letters, digits and dashes`);
   if (!definition.model.includes("/")) throw new Error(`Agent model "${definition.model}" must be provider/model`);
   for (const name of Object.keys(definition.tools ?? {})) {
@@ -82,11 +80,11 @@ export function defineAgent<A extends Fields = typeof DEFAULT_ANSWERS, M extends
   return definition;
 }
 
-export const RESERVED_TOOLS = new Set(["read", "write", "edit", "bash", "validate"]);
+export const RESERVED_TOOLS = new Set(["read", "write", "edit", "bash", "validate", "lookup"]);
 
 /** The agent with defaults filled in. */
 export function normalize(definition: AgentDefinition<any, any>): Agent {
   return { ...definition, answers: definition.answers ?? DEFAULT_ANSWERS, metadata: definition.metadata ?? {} };
 }
 
-export type { Field, Fields };
+export type { Fields };

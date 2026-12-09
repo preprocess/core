@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createCore, defineAgent, field } from "../src/index.ts";
+import { createCore, defineAgent, schema } from "../src/index.ts";
 import { call, say, setup, writeAnswers } from "./helpers.ts";
 
 const run = process.env.SKIP_GONDOLIN ? describe.skip : describe;
@@ -11,7 +11,7 @@ run("the Gondolin sandbox", () => {
       name: "vm",
       model: "faux/m",
       instructions: "Work.",
-      answers: { result: field.text(), report: field.file() },
+      answers: schema.group({ result: schema.text(), report: schema.file() }),
       sandbox: { network: { allow: ["example.com"] } },
     });
     const core = createCore({ agents: [agent], plugs });

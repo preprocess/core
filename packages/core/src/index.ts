@@ -1,10 +1,11 @@
 export { automatic, defineAgent, tool, SANDBOX_SIZES } from "./agent.ts";
-export type { AgentDefinition, Completion, CompactionSettings, Network, Problem, SandboxSize, ToolContext, ToolDefinition } from "./agent.ts";
-export { field } from "./fields.ts";
-export type { Field, Fields, ValuesOf } from "./fields.ts";
+export type { AgentDefinition, Completion, CompactionSettings, Network, SandboxSize, ToolContext, ToolDefinition } from "./agent.ts";
+export { schema, declarations } from "./schema.ts";
+export type { Fields, Lookup, Node, RuleContext, RuleValues, ValidateResult, Values } from "./schema.ts";
 export { createCore, Core } from "./runtime.ts";
 export type { CaseStatus, CaseView, CoreOptions, StartCaseRequest } from "./runtime.ts";
 export type { CaseEvent, RecordedEvent, WaitReason } from "./events.ts";
+export type { Status } from "./validation.ts";
 export { ALWAYS_CONTINUE } from "./plugs.ts";
 export type { CaseFile, ContinuePlug, FilesPlug, Person, Plugs, Sandbox, SandboxPlug, SandboxSpec, SecretsPlug, StoragePlug } from "./plugs.ts";
 export { fingerprint } from "./version.ts";
