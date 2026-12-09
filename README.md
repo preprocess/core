@@ -23,7 +23,7 @@ Stop with Ctrl-C at any point and pick the case up again with `pnpm preprocess r
 ## Writing an agent
 
 ```ts
-import { defineAgent, schema, tool } from "@preprocess/core";
+import { defineAgent, group, schema, tool } from "@preprocess/core";
 
 export default defineAgent({
   name: "invoice-check",
@@ -46,7 +46,15 @@ export default defineAgent({
   }, {
     checks: { noteOnDispute: ({ answers }) => answers.decision !== "dispute" || !!answers.note || "Explain the dispute" },
   }),
-  tools: { openTicket: tool({ description: "Open a ticket", input: { title: schema.text() }, run: async ({ title }) => tickets.create(title) }) },
+  tools: {
+    openTicket: tool({ description: "Open a ticket", input: { title: schema.text() }, run: async ({ title }) => tickets.create(title) }),
+    issueCredit: tool({
+      description: "Issue a credit note",
+      input: { amount: schema.number() },
+      approval: ({ amount }) => (amount > 100 ? group("finance") : undefined),
+      run: async ({ amount }) => billing.credit(amount),
+    }),
+  },
   secrets: ["CRM_TOKEN"],
   sandbox: { size: "small", network: "default" },
 });
@@ -57,6 +65,17 @@ Fields: `group`, `list`, `text`, `number`, `boolean`, `date`, `file`, `formatted
 - **`validate`** on any field returns `true`, a message, or a list of problems. It gets `answers`, `item` (its list item), `found` (what a lookup found for the value) and `produced(tool)` (what a tool returned in this case). Named `checks` on the root group cover rules across fields.
 - **`lookup`** on a field is a search the agent can run through the built-in `lookup` tool. Results go to a file under `results/`; the agent gets back `ok: N results in <file>. <hint>` or `failed: <reason>`. By default, a lookup field only accepts values its lookup found (`strict: false` turns that off), and in rules its value is the found item.
 - **Validation is progressive.** Every write to `answers.json` validates what changed and tells the agent about new problems. A rule that reads an invalid field is blocked until that field is fixed; rules re-run when what they read changes. Empty fields aren't problems until the agent says it's done.
+
+- **`approval`** on a tool is `anyone()`, `manager()` or `group("name")`, or a function of the call's input and the answers that returns one or nothing. The call waits, with its exact arguments, until someone allowed approves or refuses it (`core.answerApproval`); a refused call doesn't run and the agent is told who refused. Waiting survives restarts. In `preprocess dev` the terminal asks.
+
+People and groups come from a people plug. The default reads `preprocess.config.ts` next to the agent (or in the current folder); without one, everyone may do everything:
+
+```ts
+import { defineConfig } from "@preprocess/core";
+export default defineConfig({
+  people: { agents: { "invoice-check": { operators: ["sam"], managers: ["chip"] } }, groups: { finance: ["chip"] } },
+});
+```
 
 The agent works in a case folder: `input/` holds the case's files, `case/answers.d.ts` the answer's schema as a TypeScript interface, `case/status.json` the current problems, `results/` lookup results (all read-only), `answers.json` its answers and `output/` files it makes. When it says it's done, everything is validated again; an unfinished case is nudged once, then waits for a person.
 
@@ -86,6 +105,7 @@ One process may run a case at a time. With one server that's automatic; with sev
 | Sandbox | Gondolin micro-VM, or `bare` |
 | Models | [pi-ai](https://github.com/earendil-works/pi) providers, keys from the environment |
 | May it continue | Always |
+| People and groups | `preprocess.config.ts` |
 
 The main entry, `@preprocess/core`, has no Node-only imports and bundles for Cloudflare Workers; CI checks it. The Node defaults live in `@preprocess/core/node`.
 
