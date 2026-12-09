@@ -1,0 +1,6 @@
+{
+  "name": "example-invoice-check",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@preprocess/core": "workspace:*" }
+}

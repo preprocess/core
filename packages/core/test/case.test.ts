@@ -1,0 +1,113 @@
+import { describe, expect, it } from "vitest";
+import { createCore, defineAgent, field, tool, type CaseEvent } from "../src/index.ts";
+import { call, say, setup, writeAnswers } from "./helpers.ts";
+
+const enc = (s: string) => new TextEncoder().encode(s);
+
+function invoiceAgent(lookups: string[]) {
+  return defineAgent({
+    name: "invoice-check",
+    model: "faux/m",
+    instructions: "Check the invoice.",
+    metadata: { customerId: field.text() },
+    answers: { summary: field.text(), total: field.number(), report: field.file() },
+    checks: ({ answers }) => (answers.total < 0 ? [{ field: "total", problem: "Can't be negative" }] : []),
+    tools: {
+      lookupCustomer: tool({
+        description: "Get a customer's contract terms",
+        input: { id: field.text() },
+        run: async ({ id }) => {
+          lookups.push(id);
+          return { id, discount: 0.1 };
+        },
+      }),
+    },
+  });
+}
+
+describe("one case, end to end", () => {
+  it("runs a case to the finish and records every step", async () => {
+    const { faux, plugs } = setup();
+    const lookups: string[] = [];
+    const core = createCore({ agents: [invoiceAgent(lookups)], plugs });
+    faux.setResponses([
+      call("read", { path: "input/inv.txt" }),
+      call("lookupCustomer", { id: "42" }),
+      call("bash", { command: "echo report > output/report.txt" }),
+      writeAnswers({ summary: "Overbilled", total: -5, report: "output/report.txt" }),
+      call("validate", {}),
+      writeAnswers({ summary: "Overbilled", total: 120, report: "output/report.txt" }),
+      call("validate", {}),
+      say("Done."),
+    ]);
+    const seen: CaseEvent[] = [];
+    const { id } = await core.startCase({ agent: "invoice-check", metadata: { customerId: "42" }, files: [{ name: "inv.txt", data: enc("Invoice total: 120") }], by: { id: "chip" } });
+    core.events(id, (e) => seen.push(e));
+    const view = await core.settled(id);
+
+    expect(view.status).toBe("finished");
+    expect(view.answers).toEqual({ summary: "Overbilled", total: 120, report: "output/report.txt" });
+    expect(view.answersVersion).toBe(2);
+    expect(view.outputs).toEqual(["output/report.txt"]);
+    expect(lookups).toEqual(["42"]);
+    const types = view.events.map((e) => e.type);
+    expect(types[0]).toBe("case.started");
+    expect(types.at(-1)).toBe("case.finished");
+    const validations = view.events.filter((e) => e.type === "answers.validated");
+    expect(validations.map((v) => (v as { problems: unknown[] }).problems.length)).toEqual([1, 0]);
+    const read = view.events.find((e) => e.type === "tool.result" && e.name === "read") as { text: string };
+    expect(read.text).toContain("Invoice total: 120");
+    expect(new TextDecoder().decode(await plugs.files.get(id, "output/report.txt"))).toBe("report\n");
+    expect(seen.length).toBeGreaterThan(0);
+  });
+
+  it("refuses metadata that doesn't match the agent's shape", async () => {
+    const { plugs } = setup();
+    const core = createCore({ agents: [invoiceAgent([])], plugs });
+    await expect(core.startCase({ agent: "invoice-check", metadata: { customerId: 42 }, by: { id: "chip" } })).rejects.toThrow(/Metadata/);
+    await expect(core.startCase({ agent: "invoice-check", metadata: { customerId: "1", extra: 1 }, by: { id: "chip" } })).rejects.toThrow(/Metadata/);
+  });
+
+  it("nudges an unfinished run once, then waits for a person", async () => {
+    const { faux, plugs } = setup();
+    const core = createCore({ agents: [invoiceAgent([])], plugs });
+    faux.setResponses([say("Done."), say("Still done.")]);
+    const { id } = await core.startCase({ agent: "invoice-check", metadata: { customerId: "1" }, by: { id: "chip" } });
+    const view = await core.settled(id);
+    expect(view.status).toBe("waiting");
+    expect(view.waiting?.reason).toBe("unfinished");
+    expect(view.events.filter((e) => e.type === "case.nudged")).toHaveLength(1);
+  });
+
+  it("keeps the agent inside the case folder and out of input/", async () => {
+    const { faux, plugs } = setup();
+    const core = createCore({ agents: [invoiceAgent([])], plugs });
+    faux.setResponses([
+      call("write", { path: "input/inv.txt", content: "changed" }),
+      call("read", { path: "../../../../etc/hostname" }),
+      call("write", { path: "/tmp/escape.txt", content: "x" }),
+      call("bash", { command: "ln -s /etc/hostname output/h" }),
+      call("read", { path: "output/h" }),
+      say("Done."),
+      say("Done."),
+    ]);
+    const { id } = await core.startCase({ agent: "invoice-check", metadata: { customerId: "1" }, files: [{ name: "inv.txt", data: enc("original") }], by: { id: "chip" } });
+    const view = await core.settled(id);
+    const results = view.events.filter((e) => e.type === "tool.result") as { isError: boolean; text: string }[];
+    expect(results.map((r) => r.isError)).toEqual([true, true, true, false, true]);
+    expect(results[4]!.text).toMatch(/outside the case folder/);
+    expect(results[0]!.text).toMatch(/read-only/);
+    expect(results[1]!.text).toMatch(/outside the case folder/);
+  });
+
+  it("stops at the turn limit and waits", async () => {
+    const { faux, plugs } = setup();
+    const agent = { ...invoiceAgent([]), turnLimit: { turns: 2 } };
+    const core = createCore({ agents: [agent], plugs });
+    faux.setResponses([call("validate", {}), call("validate", {}), call("validate", {}), say("x")]);
+    const { id } = await core.startCase({ agent: "invoice-check", metadata: { customerId: "1" }, by: { id: "chip" } });
+    const view = await core.settled(id);
+    expect(view.status).toBe("waiting");
+    expect(view.waiting?.reason).toBe("turn_limit");
+  });
+});
