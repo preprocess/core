@@ -14,6 +14,7 @@ export type RecordedEvent =
   | { type: "approval.answered"; id: string; approve: boolean; by: { id: string; name?: string } }
   | { type: "signoff.requested"; version: number; approver: Approver & Json }
   | { type: "signoff"; version: number; by: { id: string; name?: string } }
+  | { type: "person.called"; to: Json; message: string }
   | { type: "person.message"; by: { id: string; name?: string }; text: string }
   | { type: "case.continued"; by: { id: string; name?: string } }
   | { type: "run.stopped"; by: { id: string; name?: string } }

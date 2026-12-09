@@ -199,6 +199,9 @@ importers:
       '@earendil-works/pi-ai':
         specifier: 1.8.0
         version: 1.8.0(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1)(undici@6.29.2)(ws@8.23.1)
+      '@earendil-works/pi-codemode':
+        specifier: 1.8.0
+        version: 1.8.0
       '@earendil-works/pi-durable':
         specifier: 1.8.0
         version: 1.8.0(@smithy/signature-v4@5.7.6)(esbuild@0.28.2)(google-auth-library@10.9.1)(undici@6.29.2)(ws@8.23.1)

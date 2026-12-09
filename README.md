@@ -72,6 +72,10 @@ Fields: `group`, `list`, `text`, `number`, `boolean`, `date`, `file`, `formatted
 - **`turnLimit`** is `{ turns: 50 }` by default. Add `continue: { adds: 20 }` to let a person extend a run that reaches it; without that, the case fails at the limit.
 - A host can `stop` a run, `message` the agent (which picks a stopped or waiting case up again), `continue` past the turn limit, `answerApproval` and `signOff`. `preprocess dev` asks for each in the terminal.
 
+- **`call`** is a built-in tool: the agent calls `manager`, `anyone`, `group:<name>`, `starter` or someone who wrote in the case. The call is recorded and the notify plug tells them; they answer with a message.
+- **Code mode:** the agent can write short scripts that call its tools (`tools.<name>(args)`), through pi's code mode. Tools that can need approval aren't available to scripts. The code mode plug says where scripts run.
+- **`skills`** are Agent Skills folders (a `SKILL.md` and its files), placed read-only under `skills/` in the sandbox; the prompt lists each skill's name and description. `skill(new URL("./skills/x", import.meta.url))` from `@preprocess/core/node` reads one.
+
 People and groups come from a people plug. The default reads `preprocess.config.ts` next to the agent (or in the current folder); without one, everyone may do everything:
 
 ```ts
@@ -111,6 +115,8 @@ One process may run a case at a time. With one server that's automatic; with sev
 | Models | [pi-ai](https://github.com/earendil-works/pi) providers, keys from the environment |
 | May it continue | Always |
 | People and groups | `preprocess.config.ts` |
+| Notify | None: calls are recorded, and `preprocess dev` prints them |
+| Code mode | pi-codemode's `CodemodeSandbox`, a worker thread |
 
 The main entry, `@preprocess/core`, has no Node-only imports and bundles for Cloudflare Workers; CI checks it. The Node defaults live in `@preprocess/core/node`.
 

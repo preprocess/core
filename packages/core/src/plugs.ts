@@ -1,6 +1,7 @@
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { Storage } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import type { Network, SandboxSize } from "./agent.ts";
 
 /** The person acting, as identified by the host. The core does no sign-in. */
@@ -43,14 +44,14 @@ export interface SandboxSpec {
 }
 
 /**
- * A case's machine. `root` is the case folder as the agent sees it: `input/`, `case/` and `results/` (read-only to
- * the agent), `answers.json`, and `output/`.
+ * A case's machine. `root` is the case folder as the agent sees it: `input/`, `case/`, `results/` and `skills/`
+ * (read-only to the agent), `answers.json`, and `output/`.
  */
 export interface Sandbox {
   readonly root: string;
   /** How tools touch the machine: pi-durable's environment interface. */
   readonly env: ExecutionEnv;
-  /** Write a file under `case/` or `results/`, which the agent can read but not change. */
+  /** Write a file under `case/`, `results/` or `skills/`, which the agent can read but not change. */
   writeProtected(path: string, content: string): Promise<void>;
   /** Stop the machine. Its files stay until `destroy`. */
   sleep(): Promise<void>;
@@ -77,6 +78,18 @@ export interface PeoplePlug {
   isMember(group: string, person: Person, agent: string): Promise<boolean>;
 }
 
+/** Who an agent can call. */
+export type Recipient =
+  | { readonly kind: "person"; readonly id: string }
+  | { readonly kind: "group"; readonly name: string }
+  | { readonly kind: "manager" }
+  | { readonly kind: "anyone" };
+
+/** Tells people the agent called them. */
+export interface NotifyPlug {
+  notify(call: { readonly caseId: string; readonly agent: string; readonly to: Recipient; readonly message: string }): Promise<void>;
+}
+
 export interface Plugs {
   readonly storage: StoragePlug;
   readonly files: FilesPlug;
@@ -87,6 +100,10 @@ export interface Plugs {
   readonly mayContinue?: ContinuePlug;
   /** Without it, every person may do everything. */
   readonly people?: PeoplePlug;
+  /** Without it, calls are only recorded. */
+  readonly notify?: NotifyPlug;
+  /** Where code mode scripts run. Without it, there is no code mode. */
+  readonly codemode?: CodemodeSandboxBase;
 }
 
 export const ALWAYS_CONTINUE: ContinuePlug = { check: async () => ({ ok: true }) };

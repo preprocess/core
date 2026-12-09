@@ -13,7 +13,10 @@ import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { ExecutionError, FileError, err, ok, type ExecutionEnv, type ShellExecOptions } from "@earendil-works/pi-durable/env";
-import { SANDBOX_SIZES, type Network } from "../agent.ts";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
+import { basename } from "node:path";
+import { fileURLToPath } from "node:url";
+import { SANDBOX_SIZES, type Network, type Skill } from "../agent.ts";
 import type { FilesPlug, Plugs, Sandbox, SandboxPlug, SandboxSpec, SecretsPlug, StoragePlug } from "../plugs.ts";
 
 /** One SQLite file per case under `dir`. */
@@ -105,7 +108,7 @@ export function bareSandbox(dir: string): SandboxPlug {
 
 /**
  * Gondolin micro-VMs (https://github.com/earendil-works/gondolin). The case folder is mounted into the VM at the same
- * path; `input/`, `case/` and `results/` are mounted read-only. File tools work on the folder from the host, behind a check that
+ * path; `input/`, `case/`, `results/` and `skills/` are mounted read-only. File tools work on the folder from the host, behind a check that
  * keeps every path inside it; commands run in the VM. The network setting is enforced by Gondolin's host-side
  * HTTP policy.
  */
@@ -130,6 +133,7 @@ export function gondolinSandbox(dir: string): SandboxPlug {
               [join(root, "input")]: new ReadonlyProvider(new RealFSProvider(join(root, "input"))),
               [join(root, "case")]: new ReadonlyProvider(new RealFSProvider(join(root, "case"))),
               [join(root, "results")]: new ReadonlyProvider(new RealFSProvider(join(root, "results"))),
+              [join(root, "skills")]: new ReadonlyProvider(new RealFSProvider(join(root, "skills"))),
             },
           },
         } as never).then((v: InstanceType<typeof VM>) => (vm = v)));
@@ -157,7 +161,26 @@ export function localPlugs(options: { dir?: string; sandbox?: "gondolin" | "bare
     secrets: envSecrets(),
     sandbox: (options.sandbox ?? "gondolin") === "gondolin" ? gondolinSandbox(join(dir, "sandboxes")) : bareSandbox(join(dir, "sandboxes")),
     models: options.models ?? envModels(),
+    codemode: new CodemodeSandbox(),
   };
+}
+
+/** Reads an Agent Skill folder (with a SKILL.md) into a skill for `defineAgent`. Text files only. */
+export async function skill(folder: string | URL): Promise<Skill> {
+  const dir = typeof folder === "string" ? resolve(folder) : fileURLToPath(folder);
+  if (!existsSync(join(dir, "SKILL.md"))) throw new Error(`${dir} has no SKILL.md`);
+  const files: Record<string, string> = {};
+  const walk = async (d: string) => {
+    for (const e of await readdir(d, { withFileTypes: true })) {
+      const full = join(d, e.name);
+      if (e.isDirectory()) await walk(full);
+      else files[relative(dir, full).split(sep).join("/")] = await readFile(full, "utf8");
+    }
+  };
+  await walk(dir);
+  const name = /^name:\s*(.+)$/m.exec(files["SKILL.md"] ?? "")?.[1]?.trim() ?? basename(dir);
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) throw new Error(`Skill name "${name}" must be lowercase letters, digits and dashes`);
+  return { name, files };
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -179,6 +202,7 @@ async function prepareRoot(dir: string, spec: SandboxSpec): Promise<string> {
   await mkdir(join(root, "input"), { recursive: true });
   await mkdir(join(root, "case"), { recursive: true });
   await mkdir(join(root, "results"), { recursive: true });
+  await mkdir(join(root, "skills"), { recursive: true });
   await mkdir(join(root, "output"), { recursive: true });
   for (const f of spec.input) {
     const p = join(root, "input", f.name);
@@ -195,9 +219,10 @@ function folderSandbox(root: string, env: ExecutionEnv, stop: () => Promise<void
     root,
     env,
     async writeProtected(path, content) {
-      const m = /^(case|results)\/([^/\\]+)$/.exec(path);
-      if (!m || m[2] === "." || m[2] === "..") throw new Error(`Bad protected file path "${path}"`);
+      const m = /^(case|results|skills)\/(.+)$/.exec(path);
+      if (!m || m[2]!.split("/").some((part) => !part || part === "." || part === "..")) throw new Error(`Bad protected file path "${path}"`);
       const p = join(root, m[1]!, m[2]!);
+      await mkdir(dirname(p), { recursive: true });
       if (existsSync(p)) await chmod(p, 0o644);
       await writeFile(p, content);
       await chmod(p, 0o444);
@@ -210,7 +235,7 @@ function folderSandbox(root: string, env: ExecutionEnv, stop: () => Promise<void
   };
 }
 
-const READ_ONLY = ["input", "case", "results"];
+const READ_ONLY = ["input", "case", "results", "skills"];
 const WRITES = new Set(["writeFile", "appendFile", "truncateFile", "createDir", "remove"]);
 const PATH_FIRST = new Set([
   "absolutePath", "readTextFile", "openTextLineReader", "readTextLines", "readBinaryFile", "openBinaryReader",
@@ -220,7 +245,7 @@ const PATH_FIRST = new Set([
 
 /**
  * pi-durable's Node environment, kept inside the case folder: every path must resolve, symlinks included, to a place
- * inside `root`, and nothing under `input/`, `case/` or `results/` may be written. Commands go to `exec` when given.
+ * inside `root`, and nothing under `input/`, `case/`, `results/` or `skills/` may be written. Commands go to `exec` when given.
  */
 function guardedEnv(root: string, inner: NodeExecutionEnv, exec: ExecutionEnv["exec"] | undefined): ExecutionEnv {
   const check = async (path: string, write: boolean): Promise<string> => {

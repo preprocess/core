@@ -1,5 +1,5 @@
 export { anyone, automatic, defineAgent, group, manager, signOff, tool, SANDBOX_SIZES } from "./agent.ts";
-export type { AgentDefinition, Approver, Completion, CompactionSettings, Network, SandboxSize, ToolContext, ToolDefinition } from "./agent.ts";
+export type { AgentDefinition, Approver, Completion, Skill, CompactionSettings, Network, SandboxSize, ToolContext, ToolDefinition } from "./agent.ts";
 export { schema, declarations } from "./schema.ts";
 export type { Fields, Lookup, Node, RuleContext, RuleValues, ValidateResult, Values } from "./schema.ts";
 export { createCore, Core, describeApprover } from "./runtime.ts";
@@ -7,5 +7,5 @@ export type { CaseStatus, CaseView, CoreOptions, StartCaseRequest } from "./runt
 export type { CaseEvent, RecordedEvent, WaitReason } from "./events.ts";
 export type { Status } from "./validation.ts";
 export { ALWAYS_CONTINUE, configPeople, defineConfig } from "./plugs.ts";
-export type { CaseFile, Config, ContinuePlug, PeopleConfig, PeoplePlug, FilesPlug, Person, Plugs, Sandbox, SandboxPlug, SandboxSpec, SecretsPlug, StoragePlug } from "./plugs.ts";
+export type { CaseFile, Config, ContinuePlug, NotifyPlug, PeopleConfig, PeoplePlug, Recipient, FilesPlug, Person, Plugs, Sandbox, SandboxPlug, SandboxSpec, SecretsPlug, StoragePlug } from "./plugs.ts";
 export { fingerprint } from "./version.ts";
