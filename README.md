@@ -11,7 +11,7 @@ You need Node 24, pnpm, and a model key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, 
 ```sh
 pnpm install
 pnpm build
-pnpm preprocess dev examples/invoice-check/agent.ts --file examples/invoice-check/invoice.txt --meta customerId=42 --as you
+pnpm preprocess dev examples/invoice-check/agent.ts --file examples/invoice-check/samples/invoice.txt --meta customerId=42 --as you
 ```
 
 Use another model with `PREPROCESS_MODEL`, for example `PREPROCESS_MODEL=openai/gpt-6.2-sol`.
