@@ -434,7 +434,7 @@ export class Core {
             if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error(`failed: results file name "${name}" may only use letters, digits, dots, dashes and underscores`);
             const content = node.lookup.format ? node.lookup.format(items) : items.map((i) => JSON.stringify(i)).join("\n") + (items.length ? "\n" : "");
             await live.sandbox!.writeProtected(`results/${name}`, content);
-            const ref = `lookups/${live.lookupCount}.json`;
+            const ref = `.preprocess/lookups/${live.lookupCount}.json`;
             await this.plugs.files.put(live.id, ref, new TextEncoder().encode(JSON.stringify(items)));
             this.remember(live, field, items);
             await this.record(live, { type: "lookup", field, input: input as Record<string, Json>, file: `results/${name}`, count: items.length, ref }, commitOf(api));
