@@ -18,7 +18,7 @@ Use another model with `PREPROCESS_MODEL`, for example `PREPROCESS_MODEL=openai/
 
 The agent runs in a [Gondolin](https://github.com/earendil-works/gondolin) micro-VM. On an Apple silicon Mac or Linux with KVM that needs nothing beyond `pnpm install`; elsewhere install QEMU. To run tools straight on your machine instead, unisolated, add `--sandbox bare`.
 
-Stop with Ctrl-C at any point and pick the case up again with `pnpm preprocess resume examples/invoice-check/agent.ts <case-id>`. Read any case's record with `pnpm preprocess show <case-id>`.
+Stop with Ctrl-C at any point and pick the case up again with `pnpm preprocess resume examples/invoice-check/agent.ts <case-id>`. Read any case's record with `pnpm preprocess show <case-id>`; add `--full` to see everything the agent saw. A finished case keeps its whole folder under `.preprocess/files/<case-id>`.
 
 ## Writing an agent
 
