@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createCore, defineAgent, schema, tool, type CaseEvent } from "../src/index.ts";
+import { automatic, createCore, defineAgent, schema, tool, type CaseEvent } from "../src/index.ts";
 import { call, say, setup, writeAnswers } from "./helpers.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -9,6 +9,7 @@ function invoiceAgent(lookups: string[]) {
     name: "invoice-check",
     model: "faux/m",
     instructions: "Check the invoice.",
+    completion: () => automatic(),
     metadata: { customerId: schema.text() },
     answers: schema.group({
       summary: schema.text(),
@@ -106,14 +107,14 @@ describe("one case, end to end", () => {
     expect(results[1]!.text).toMatch(/outside the case folder/);
   });
 
-  it("stops at the turn limit and waits", async () => {
+  it("fails the case at the turn limit when the code doesn't allow continuing", async () => {
     const { faux, plugs } = setup();
     const agent = { ...invoiceAgent([]), turnLimit: { turns: 2 } };
     const core = createCore({ agents: [agent], plugs });
     faux.setResponses([call("validate", {}), call("validate", {}), call("validate", {}), say("x")]);
     const { id } = await core.startCase({ agent: "invoice-check", metadata: { customerId: "1" }, by: { id: "chip" } });
     const view = await core.settled(id);
-    expect(view.status).toBe("waiting");
-    expect(view.waiting?.reason).toBe("turn_limit");
+    expect(view.status).toBe("failed");
+    expect(view.failure?.reason).toBe("turn_limit");
   });
 });

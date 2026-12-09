@@ -29,9 +29,10 @@ export function tool<I extends Fields, O>(definition: ToolDefinition<I, O>): Too
   return definition;
 }
 
-/** How a case finishes. Only `automatic()` exists. */
-export type Completion = { readonly kind: "automatic" };
+/** How a case finishes: on its own, or once someone the approver names signs off. */
+export type Completion = { readonly kind: "automatic" } | { readonly kind: "signoff"; readonly approver: Approver };
 export const automatic = (): Completion => ({ kind: "automatic" });
+export const signOff = (approver: Approver): Completion => ({ kind: "signoff", approver });
 
 /** CPUs and memory per sandbox size. The default size is small. */
 export type SandboxSize = "tiny" | "small" | "medium" | "large";
@@ -64,9 +65,10 @@ export interface AgentDefinition<A extends AnswersOf<M> = AnswersOf<any>, M exte
   /** The answer's schema: a `schema.group`, or a function of the metadata that returns one. */
   readonly answers?: A;
   readonly tools?: Record<string, ToolDefinition<any, any>>;
+  /** Who finishes the case. Without one, anyone who can work the case signs off. */
   readonly completion?: (input: { answers: RuleOf<A>; metadata: Values<M> }) => Completion;
-  /** Turns one run may take. Default 50. */
-  readonly turnLimit?: { readonly turns: number };
+  /** Turns one run may take (default 50). With `continue`, a person can let a run go on by `adds` turns at a time; without it, a run that reaches the limit fails the case. */
+  readonly turnLimit?: { readonly turns: number; readonly continue?: { readonly adds: number } };
   readonly sandbox?: { readonly size?: SandboxSize; readonly network?: Network };
   readonly secrets?: readonly string[];
   readonly compaction?: CompactionSettings;

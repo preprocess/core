@@ -1,4 +1,4 @@
-export { anyone, automatic, defineAgent, group, manager, tool, SANDBOX_SIZES } from "./agent.ts";
+export { anyone, automatic, defineAgent, group, manager, signOff, tool, SANDBOX_SIZES } from "./agent.ts";
 export type { AgentDefinition, Approver, Completion, CompactionSettings, Network, SandboxSize, ToolContext, ToolDefinition } from "./agent.ts";
 export { schema, declarations } from "./schema.ts";
 export type { Fields, Lookup, Node, RuleContext, RuleValues, ValidateResult, Values } from "./schema.ts";

@@ -80,6 +80,7 @@ interface LiveCase {
   stopping: boolean;
   driving?: Promise<void>;
   pumping?: Promise<void>;
+  stoppedBy?: Person;
   stopWatch?: () => Promise<unknown>;
 }
 
@@ -136,7 +137,7 @@ export class Core {
       return { id };
     }
     await live.conversation.submit({ type: "input", content: kickoff(metadata, request.files ?? []) }, ctx);
-    live.driving = this.drive(live);
+    this.run(live);
     return { id };
   }
 
@@ -145,6 +146,95 @@ export class Core {
     if (this.open.has(id)) return this.getCase(id);
     const view = await this.getCase(id);
     if (view.status !== "running" && view.waiting?.reason !== "approval") return view;
+    const live = await this.revive(id);
+    if (!live) return this.getCase(id);
+    await this.record(live, { type: "case.resumed" });
+    this.run(live);
+    return this.getCase(id);
+  }
+
+  /** Stops the current run. The case then waits for a person. */
+  async stop(id: string, request: { by: Person }): Promise<void> {
+    await this.mustWork(request.by, id);
+    const live = this.open.get(id);
+    if (!live?.driving) throw new Error(`Case ${id} isn't running`);
+    live.stoppedBy = request.by;
+    await live.conversation.abort(ctx);
+    await live.driving;
+  }
+
+  /** Writes to the agent. A stopped or waiting case picks up again; at the turn limit the message waits for a continue. */
+  async message(id: string, request: { by: Person; text: string }): Promise<void> {
+    await this.mustWork(request.by, id);
+    const view = await this.getCase(id);
+    if (view.status === "finished" || view.status === "failed") throw new Error(`Case ${id} is ${view.status}`);
+    const live = await this.revive(id);
+    if (!live) throw new Error(`Case ${id} can't run: ${(await this.getCase(id)).waiting?.detail ?? ""}`);
+    await this.record(live, { type: "person.message", by: personJson(request.by), text: request.text });
+    if (view.waiting?.reason === "turn_limit") {
+      if (!live.driving) await this.release(live, { keepSandbox: true });
+      return;
+    }
+    await live.conversation.configure({ maxTurns: live.agent.turnLimit?.turns ?? DEFAULT_TURN_LIMIT }, ctx);
+    await live.conversation.submit({ type: "input", content: `${request.by.name ?? request.by.id}: ${request.text}` }, ctx);
+    this.run(live);
+  }
+
+  /** Lets a run that reached the turn limit go on, when the agent's code allows it. */
+  async continue(id: string, request: { by: Person }): Promise<void> {
+    await this.mustWork(request.by, id);
+    const view = await this.getCase(id);
+    if (view.waiting?.reason !== "turn_limit") throw new Error(`Case ${id} isn't waiting at the turn limit`);
+    const live = await this.revive(id);
+    if (!live) throw new Error(`Case ${id} can't run`);
+    const adds = live.agent.turnLimit?.continue?.adds;
+    if (!adds) throw new Error(`${live.agent.name} doesn't allow continuing past the turn limit`);
+    const since = view.events.findLastIndex((e) => e.type === "case.waiting");
+    const messages = view.events.slice(since).filter((e) => e.type === "person.message") as Extract<CaseEvent, { type: "person.message" }>[];
+    await this.record(live, { type: "case.continued", by: personJson(request.by) });
+    await live.conversation.configure({ maxTurns: adds }, ctx);
+    await live.conversation.submit(
+      { type: "input", content: [`${request.by.name ?? request.by.id} let you continue for ${adds} more turns.`, ...messages.map((m) => `${m.by.name ?? m.by.id}: ${m.text}`)].join("\n") },
+      ctx,
+    );
+    this.run(live);
+  }
+
+  /** Signs the case off on the answers version the person looked at. Refused if the answers changed since. */
+  async signOff(id: string, request: { by: Person; answersVersion: number }): Promise<void> {
+    const view = await this.getCase(id);
+    const requested = view.events.findLast((e) => e.type === "signoff.requested") as Extract<CaseEvent, { type: "signoff.requested" }> | undefined;
+    if (view.waiting?.reason !== "signoff" || !requested) throw new Error(`Case ${id} isn't waiting for sign-off`);
+    if (request.answersVersion !== view.answersVersion || requested.version !== view.answersVersion) {
+      throw new Error(`The answers changed: the current version is ${view.answersVersion}, not ${request.answersVersion}`);
+    }
+    if (!(await this.mayApprove(request.by, view.agent, requested.approver))) {
+      throw new Error(`${request.by.id} can't sign this case off; it needs ${describeApprover(requested.approver)}`);
+    }
+    const live = await this.revive(id);
+    if (!live) throw new Error(`Case ${id} can't be opened`);
+    await this.record(live, { type: "signoff", version: view.answersVersion, by: personJson(request.by) });
+    await this.finish(live, view.answers);
+  }
+
+  private async mustWork(person: Person, id: string): Promise<void> {
+    if (!this.plugs.people) return;
+    const view = await this.getCase(id);
+    if (!(await this.plugs.people.canWork(person, view.agent))) throw new Error(`${person.id} can't work ${view.agent}'s cases`);
+  }
+
+  /** Starts driving an open case if nothing drives it. */
+  private run(live: LiveCase): void {
+    if (live.driving) return;
+    live.harness.resume();
+    live.driving = this.drive(live).finally(() => (live.driving = undefined));
+  }
+
+  /** Opens a case that isn't open: its sandbox and its record. Undefined when it can't run. */
+  private async revive(id: string): Promise<LiveCase | undefined> {
+    const open = this.open.get(id);
+    if (open) return open;
+    const view = await this.getCase(id);
     const agent = this.agents.get(view.agent);
     const started = view.events.find((e) => e.type === "case.started") as Extract<CaseEvent, { type: "case.started" }>;
     const storage = await this.plugs.storage.open(id);
@@ -159,7 +249,7 @@ export class Core {
           : `Agent "${view.agent}" is no longer loaded. Run it again.`,
       });
       await this.release(live);
-      return this.getCase(id);
+      return undefined;
     }
     const root = resolveSchema(agent, started.metadata);
     const allowed = await (this.plugs.mayContinue ?? ALWAYS_CONTINUE).check(id, agent.name);
@@ -171,19 +261,19 @@ export class Core {
     if (!allowed.ok) {
       await this.record(live, { type: "case.waiting", reason: "not_allowed", detail: allowed.reason });
       await this.release(live);
-      return this.getCase(id);
+      return undefined;
     }
-    await this.record(live, { type: "case.resumed" });
-    live.harness.resume();
-    live.driving = this.drive(live);
-    return this.getCase(id);
+    return live;
   }
 
   /** Approves or refuses a tool call that waits for approval. The person must be one the call's approver names. */
   async answerApproval(approvalId: string, answer: { by: Person; approve: boolean }): Promise<void> {
     const [caseId, taskId] = approvalId.split("/");
     if (!caseId || !taskId) throw new Error(`Bad approval id "${approvalId}"`);
-    if (!this.open.has(caseId)) await this.resume(caseId);
+    if (!this.open.has(caseId)) {
+      const revived = await this.revive(caseId);
+      if (revived) this.run(revived);
+    }
     const live = this.open.get(caseId);
     const view = await this.getCase(caseId);
     const pending = view.approvals.find((a) => a.id === approvalId);
@@ -570,8 +660,15 @@ export class Core {
         const state = await live.harness.snapshot(LiveDoc, live.conversation.id, ctx);
         const failure = state?.runFailure;
         if (failure) {
-          if (failure.reason === "turn_limit") {
-            await this.record(live, { type: "case.waiting", reason: "turn_limit", detail: `Reached the turn limit of ${live.agent.turnLimit?.turns ?? DEFAULT_TURN_LIMIT}` });
+          if (live.stoppedBy) {
+            await this.record(live, { type: "run.stopped", by: personJson(live.stoppedBy) });
+            await this.record(live, { type: "case.waiting", reason: "stopped", detail: `Stopped by ${live.stoppedBy.id}` });
+            live.stoppedBy = undefined;
+          } else if (failure.reason === "turn_limit" && !live.agent.turnLimit?.continue) {
+            await this.record(live, { type: "case.failed", reason: "turn_limit", detail: `Reached the turn limit of ${live.agent.turnLimit?.turns ?? DEFAULT_TURN_LIMIT}` });
+            return await this.release(live);
+          } else if (failure.reason === "turn_limit") {
+            await this.record(live, { type: "case.waiting", reason: "turn_limit", detail: `Reached the turn limit; a person can let it continue` });
           } else {
             await this.record(live, { type: "case.waiting", reason: "error", detail: `${failure.reason}${failure.detail ? `: ${failure.detail}` : ""}` });
           }
@@ -595,8 +692,14 @@ export class Core {
           await live.conversation.submit({ type: "input", content: `The case isn't finished yet:\n${problems.join("\n")}\nFix ${ANSWERS_FILE}, then say you're done.` }, ctx);
           continue;
         }
-        await this.finish(live, pass.answers);
-        return;
+        const ruleAnswers = substitute(pass.answers, pass.found);
+        const completion = live.agent.completion ? live.agent.completion({ answers: ruleAnswers as never, metadata: live.metadata as never }) : { kind: "signoff" as const, approver: { kind: "anyone" as const } };
+        if (completion.kind === "automatic") {
+          await this.finish(live, pass.answers);
+          return;
+        }
+        await this.record(live, { type: "signoff.requested", version: live.answersVersion, approver: completion.approver as Approver & Json });
+        return await this.release(live, { keepSandbox: true });
       }
     } catch (error) {
       if (!live.stopping) {
@@ -780,7 +883,9 @@ function buildView(id: string, entries: EntryRecord[]): CaseView {
     if (e.type === "approval.requested") pending.set(e.id, { id: e.id, tool: e.tool, arguments: e.arguments, approver: e.approver });
     if (e.type === "approval.answered") pending.delete(e.id);
     if (e.type === "case.waiting") (status = "waiting"), (waiting = e.detail ? { reason: e.reason, detail: e.detail } : { reason: e.reason });
-    if (e.type === "case.resumed") (status = "running"), (waiting = undefined);
+    if (e.type === "case.resumed" || e.type === "case.continued") (status = "running"), (waiting = undefined);
+    if (e.type === "person.message" && waiting?.reason !== "turn_limit" && status === "waiting") (status = "running"), (waiting = undefined);
+    if (e.type === "signoff.requested") (status = "waiting"), (waiting = { reason: "signoff", detail: `needs ${describeApprover(e.approver)} on answers version ${e.version}` });
     if (e.type === "case.failed") (status = "failed"), (failure = e.detail ? { reason: e.reason, detail: e.detail } : { reason: e.reason });
     if (e.type === "case.finished") (status = "finished"), (waiting = undefined), (outputs = e.outputs), (answers = e.answers);
     if (e.type === "answers.validated") (answers = e.answers), (answersVersion = e.version), (problems = e.statuses);
@@ -791,6 +896,10 @@ function buildView(id: string, entries: EntryRecord[]): CaseView {
     waiting = { reason: "approval", detail: approvals.map((a) => `${a.tool} needs ${describeApprover(a.approver)}`).join("; ") };
   }
   return { id, agent: started.agent, status, ...(waiting ? { waiting } : {}), ...(failure ? { failure } : {}), answers, answersVersion, problems, outputs, approvals, events };
+}
+
+function personJson(p: Person): { id: string; name?: string } {
+  return p.name ? { id: p.id, name: p.name } : { id: p.id };
 }
 
 export function describeApprover(a: Approver): string {

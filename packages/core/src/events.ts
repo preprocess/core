@@ -12,13 +12,18 @@ export type RecordedEvent =
   | { type: "tool.produced"; tool: string; value: Json }
   | { type: "approval.requested"; id: string; tool: string; arguments: Json; approver: Approver & Json }
   | { type: "approval.answered"; id: string; approve: boolean; by: { id: string; name?: string } }
+  | { type: "signoff.requested"; version: number; approver: Approver & Json }
+  | { type: "signoff"; version: number; by: { id: string; name?: string } }
+  | { type: "person.message"; by: { id: string; name?: string }; text: string }
+  | { type: "case.continued"; by: { id: string; name?: string } }
+  | { type: "run.stopped"; by: { id: string; name?: string } }
   | { type: "case.waiting"; reason: WaitReason; detail?: string }
   | { type: "case.resumed" }
   | { type: "case.nudged" }
   | { type: "case.finished"; answers: Record<string, Json>; outputs: string[] }
   | { type: "case.failed"; reason: string; detail?: string };
 
-export type WaitReason = "turn_limit" | "unfinished" | "version_changed" | "error" | "not_allowed" | "approval";
+export type WaitReason = "turn_limit" | "unfinished" | "version_changed" | "error" | "not_allowed" | "approval" | "signoff" | "stopped";
 
 /** Every event a host sees: the recorded ones, plus turns and tool calls read from the transcript. */
 export type CaseEvent = (
