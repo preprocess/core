@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createCore, defineAgent, field, tool, type CaseEvent } from "../src/index.ts";
+import { createCore, defineAgent, schema, tool, type CaseEvent } from "../src/index.ts";
 import { call, say, setup, writeAnswers } from "./helpers.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -9,13 +9,16 @@ function invoiceAgent(lookups: string[]) {
     name: "invoice-check",
     model: "faux/m",
     instructions: "Check the invoice.",
-    metadata: { customerId: field.text() },
-    answers: { summary: field.text(), total: field.number(), report: field.file() },
-    checks: ({ answers }) => (answers.total < 0 ? [{ field: "total", problem: "Can't be negative" }] : []),
+    metadata: { customerId: schema.text() },
+    answers: schema.group({
+      summary: schema.text(),
+      total: schema.number({ validate: (t) => t >= 0 || "Can't be negative" }),
+      report: schema.file(),
+    }),
     tools: {
       lookupCustomer: tool({
         description: "Get a customer's contract terms",
-        input: { id: field.text() },
+        input: { id: schema.text() },
         run: async ({ id }) => {
           lookups.push(id);
           return { id, discount: 0.1 };
@@ -47,14 +50,15 @@ describe("one case, end to end", () => {
 
     expect(view.status).toBe("finished");
     expect(view.answers).toEqual({ summary: "Overbilled", total: 120, report: "output/report.txt" });
-    expect(view.answersVersion).toBe(2);
+    const writes = view.events.filter((e) => e.type === "tool.result" && e.name === "write") as { text: string }[];
+    expect(writes[0]!.text).toContain("answers.json checked:\n  total: Can't be negative");
+    expect(writes[1]!.text).toContain("total: ok now");
+    expect(view.problems).toEqual({});
     expect(view.outputs).toEqual(["output/report.txt"]);
     expect(lookups).toEqual(["42"]);
     const types = view.events.map((e) => e.type);
     expect(types[0]).toBe("case.started");
     expect(types.at(-1)).toBe("case.finished");
-    const validations = view.events.filter((e) => e.type === "answers.validated");
-    expect(validations.map((v) => (v as { problems: unknown[] }).problems.length)).toEqual([1, 0]);
     const read = view.events.find((e) => e.type === "tool.result" && e.name === "read") as { text: string };
     expect(read.text).toContain("Invoice total: 120");
     expect(new TextDecoder().decode(await plugs.files.get(id, "output/report.txt"))).toBe("report\n");
@@ -88,13 +92,15 @@ describe("one case, end to end", () => {
       call("write", { path: "/tmp/escape.txt", content: "x" }),
       call("bash", { command: "ln -s /etc/hostname output/h" }),
       call("read", { path: "output/h" }),
+      call("write", { path: "case/answers.d.ts", content: "x" }),
       say("Done."),
       say("Done."),
     ]);
     const { id } = await core.startCase({ agent: "invoice-check", metadata: { customerId: "1" }, files: [{ name: "inv.txt", data: enc("original") }], by: { id: "chip" } });
     const view = await core.settled(id);
     const results = view.events.filter((e) => e.type === "tool.result") as { isError: boolean; text: string }[];
-    expect(results.map((r) => r.isError)).toEqual([true, true, true, false, true]);
+    expect(results.map((r) => r.isError)).toEqual([true, true, true, false, true, true]);
+    expect(results[5]!.text).toMatch(/read-only/);
     expect(results[4]!.text).toMatch(/outside the case folder/);
     expect(results[0]!.text).toMatch(/read-only/);
     expect(results[1]!.text).toMatch(/outside the case folder/);

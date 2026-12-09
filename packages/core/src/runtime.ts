@@ -5,21 +5,26 @@ import {
   defineTool,
   Harness,
   LiveDoc,
+  wrapTool,
   type Conversation,
   type EntryRecord,
   type Extension,
   type Storage,
+  type ToolExecutionApi,
+  type ToolExecutionResult,
+  type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { CodingTools } from "@earendil-works/pi-durable/tools";
-import { compile, obj, type Schema } from "@earendil-works/pi-schema";
+import { CodingTools, createBashTool, createEditTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { normalize, type Agent, type AgentDefinition, type ToolContext } from "./agent.ts";
-import { ANSWERS_FILE, checkAnswers, formatProblems, initialAnswers, joinPath, schemaFile, type CheckResult } from "./answers.ts";
-import { AnswersDoc, EventEntry, type CaseEvent, type Json, type RecordedEvent, type WaitReason } from "./events.ts";
-import { describeFields } from "./fields.ts";
+import { EventEntry, type CaseEvent, type Json, type RecordedEvent, type WaitReason } from "./events.ts";
 import { ALWAYS_CONTINUE, type CaseFile, type Person, type Plugs, type Sandbox } from "./plugs.ts";
+import { declarations, fieldsOf, jsonSchema, nodeAt, patternOf, schema, type Node } from "./schema.ts";
+import { getAt, label, Validator, type Pass, type Status } from "./validation.ts";
 import { fingerprint } from "./version.ts";
 
 const ctx: Context = BACKGROUND_CONTEXT;
+const ANSWERS_FILE = "answers.json";
+const DEFAULT_TURN_LIMIT = 50;
 
 export interface CoreOptions {
   readonly agents: readonly AgentDefinition<any, any>[];
@@ -43,6 +48,7 @@ export interface CaseView {
   readonly failure?: { readonly reason: string; readonly detail?: string };
   readonly answers: Record<string, unknown>;
   readonly answersVersion: number;
+  readonly problems: Record<string, Status>;
   readonly outputs: readonly string[];
   readonly events: readonly CaseEvent[];
 }
@@ -50,18 +56,26 @@ export interface CaseView {
 interface LiveCase {
   readonly id: string;
   readonly agent: Agent;
+  readonly root: Node;
   readonly metadata: Record<string, unknown>;
   readonly harness: Harness;
   readonly conversation: Conversation;
   readonly sandbox: Sandbox | undefined;
+  readonly validator: Validator;
+  /** Lookup results by field pattern, then by key. */
+  readonly lookups: Map<string, Map<string, unknown>>;
+  readonly produced: Map<string, unknown[]>;
+  readonly secrets: Map<string, string>;
+  lookupCount: number;
+  answersVersion: number;
+  lastChecked?: string;
+  lastPass?: Extract<Pass, { kind: "checked" }>;
   lastEntry: number;
   turns: number;
   stopping: boolean;
   driving?: Promise<void>;
   stopWatch?: () => Promise<unknown>;
 }
-
-const DEFAULT_TURN_LIMIT = 50;
 
 export class Core {
   private readonly agents = new Map<string, Agent>();
@@ -78,13 +92,17 @@ export class Core {
     }
   }
 
-  /** Start a case. Returns once the case is recorded and its first run has started. */
+  /** Starts a case. Returns once the case is recorded and its first run has started. */
   async startCase(request: StartCaseRequest): Promise<{ id: string }> {
     const agent = this.agents.get(request.agent);
     if (!agent) throw new Error(`No agent named "${request.agent}"`);
     const metadata = request.metadata ?? {};
-    const metaErrors = compile(obj(Object.fromEntries(Object.entries(agent.metadata).map(([k, f]) => [k, f.schema])) as Record<string, Schema>, { additionalProperties: false } as never)).errors(metadata);
-    if (metaErrors.length > 0) throw new Error(`Metadata doesn't match the agent's shape: ${metaErrors.map((e) => `${e.path || "/"} ${e.message}`).join("; ")}`);
+    const metaCheck = await new Validator(schema.group(agent.metadata), stubOptions(metadata)).pass(JSON.stringify(metadata), { final: true });
+    if (metaCheck.kind !== "checked" || !metaCheck.complete) {
+      const problems = metaCheck.kind === "checked" ? Object.entries(metaCheck.statuses).map(([p, s]) => `${p} ${label(s)}`) : [metaCheck.error];
+      throw new Error(`Metadata doesn't match the agent's shape: ${problems.join("; ")}`);
+    }
+    const root = resolveSchema(agent, metadata);
     for (const f of request.files ?? []) {
       if (!/^[^/\\]+$/.test(f.name) || f.name === "." || f.name === "..") throw new Error(`File name "${f.name}" must be a plain name`);
     }
@@ -92,10 +110,9 @@ export class Core {
     const id = newCaseId();
     for (const f of request.files ?? []) await this.plugs.files.put(id, `input/${f.name}`, f.data);
     const allowed = await (this.plugs.mayContinue ?? ALWAYS_CONTINUE).check(id, agent.name);
-
     const storage = await this.plugs.storage.open(id);
     const sandbox = allowed.ok ? await this.openSandbox(id, agent, request.files ?? []) : undefined;
-    if (sandbox) await this.prepareFolder(sandbox, agent, metadata, true);
+    if (sandbox) await this.prepareFolder(sandbox, root, metadata, true);
 
     const started: RecordedEvent = {
       type: "case.started",
@@ -105,19 +122,18 @@ export class Core {
       files: (request.files ?? []).map((f) => f.name),
       by: request.by.name ? { id: request.by.id, name: request.by.name } : { id: request.by.id },
     };
-    const live = await this.openHarness(id, agent, metadata, storage, sandbox, started);
-
+    const live = await this.openCase(id, agent, root, metadata, storage, sandbox, started);
     if (!allowed.ok) {
       await this.record(live, { type: "case.waiting", reason: "not_allowed", detail: allowed.reason });
       await this.release(live);
       return { id };
     }
-    await live.conversation.submit({ type: "input", content: kickoff(agent, metadata, request.files ?? []) }, ctx);
+    await live.conversation.submit({ type: "input", content: kickoff(metadata, request.files ?? []) }, ctx);
     live.driving = this.drive(live);
     return { id };
   }
 
-  /** Pick a case up again after the process that ran it stopped. Does nothing for a case that isn't running. */
+  /** Picks a case up again after the process that ran it stopped. Does nothing for a case that isn't running. */
   async resume(id: string): Promise<CaseView> {
     if (this.open.has(id)) return this.getCase(id);
     const view = await this.getCase(id);
@@ -126,7 +142,8 @@ export class Core {
     const started = view.events.find((e) => e.type === "case.started") as Extract<CaseEvent, { type: "case.started" }>;
     const storage = await this.plugs.storage.open(id);
     if (!agent || fingerprint(agent) !== started.version) {
-      const live = await this.openHarness(id, agent ?? normalize({ name: view.agent, model: "none/none", instructions: "" }), started.metadata, storage, undefined, undefined);
+      const stand = agent ?? normalize({ name: view.agent, model: "none/none", instructions: "" });
+      const live = await this.openCase(id, stand, schema.group({}), started.metadata, storage, undefined, undefined);
       await this.record(live, {
         type: "case.waiting",
         reason: "version_changed",
@@ -137,12 +154,13 @@ export class Core {
       await this.release(live);
       return this.getCase(id);
     }
+    const root = resolveSchema(agent, started.metadata);
     const allowed = await (this.plugs.mayContinue ?? ALWAYS_CONTINUE).check(id, agent.name);
     const files: CaseFile[] = [];
     for (const name of started.files) files.push({ name, data: (await this.plugs.files.get(id, `input/${name}`)) ?? new Uint8Array() });
     const sandbox = allowed.ok ? await this.openSandbox(id, agent, files) : undefined;
-    if (sandbox) await this.prepareFolder(sandbox, agent, started.metadata, false);
-    const live = await this.openHarness(id, agent, started.metadata, storage, sandbox, undefined);
+    if (sandbox) await this.prepareFolder(sandbox, root, started.metadata, false);
+    const live = await this.openCase(id, agent, root, started.metadata, storage, sandbox, undefined);
     if (!allowed.ok) {
       await this.record(live, { type: "case.waiting", reason: "not_allowed", detail: allowed.reason });
       await this.release(live);
@@ -154,7 +172,7 @@ export class Core {
     return this.getCase(id);
   }
 
-  /** Follow a case's events as they are written. Returns a function that stops following. */
+  /** Follows a case's events as they are written. Returns a function that stops following. */
   events(id: string, listener: (event: CaseEvent) => void): () => void {
     let set = this.listeners.get(id);
     if (!set) this.listeners.set(id, (set = new Set()));
@@ -162,7 +180,7 @@ export class Core {
     return () => set!.delete(listener);
   }
 
-  /** Resolve once the case is no longer running: finished, failed, or waiting for a person. */
+  /** Resolves once the case is no longer running: finished, failed, or waiting for a person. */
   async settled(id: string): Promise<CaseView> {
     const live = this.open.get(id);
     if (live?.driving) await live.driving;
@@ -171,23 +189,21 @@ export class Core {
 
   async getCase(id: string): Promise<CaseView> {
     const live = this.open.get(id);
-    let storage: Storage | undefined;
     let harness = live?.harness;
     let conversation = live?.conversation;
     if (!harness) {
-      storage = await this.plugs.storage.open(id);
+      const storage = await this.plugs.storage.open(id);
       harness = await Harness.open(storage, { models: this.plugs.models, registry: createRegistry(), readOnly: true } as never, ctx);
       conversation = await harness.root(ctx);
     }
     try {
-      const entries = await allEntries(conversation!);
-      return buildView(id, entries);
+      return buildView(id, await allEntries(conversation!));
     } finally {
       if (!live) await harness.close(ctx);
     }
   }
 
-  /** Stop every open case's process work. Their records stay; `resume` picks them up. */
+  /** Stops every open case's process work. Their records stay; `resume` picks them up. */
   async close(): Promise<void> {
     for (const live of [...this.open.values()]) {
       live.stopping = true;
@@ -198,38 +214,62 @@ export class Core {
   // ---------------------------------------------------------------------------------------------
 
   private async openSandbox(id: string, agent: Agent, files: readonly CaseFile[]): Promise<Sandbox> {
-    return this.plugs.sandbox.open({
-      caseId: id,
-      size: agent.sandbox?.size ?? "small",
-      network: agent.sandbox?.network ?? "default",
-      input: files,
-    });
+    return this.plugs.sandbox.open({ caseId: id, size: agent.sandbox?.size ?? "small", network: agent.sandbox?.network ?? "default", input: files });
   }
 
-  private async prepareFolder(sandbox: Sandbox, agent: Agent, metadata: Record<string, unknown>, fresh: boolean): Promise<void> {
-    await sandbox.writeCaseFile("schema.json", schemaFile(agent));
-    await sandbox.writeCaseFile("metadata.json", JSON.stringify(metadata, null, 2) + "\n");
+  private async prepareFolder(sandbox: Sandbox, root: Node, metadata: Record<string, unknown>, fresh: boolean): Promise<void> {
+    await sandbox.writeProtected("case/answers.d.ts", declarations(root));
+    await sandbox.writeProtected("case/metadata.json", JSON.stringify(metadata, null, 2) + "\n");
     if (fresh) {
-      await sandbox.writeCaseFile("status.json", JSON.stringify({ version: 0, problems: [] }, null, 2) + "\n");
-      const w = await sandbox.env.writeFile(joinPath(sandbox.root, ANSWERS_FILE), initialAnswers(agent), ctx);
+      await sandbox.writeProtected("case/status.json", "{}\n");
+      const empty = Object.fromEntries(Object.keys(root.fields ?? {}).map((k) => [k, null]));
+      const w = await sandbox.env.writeFile(join(sandbox.root, ANSWERS_FILE), JSON.stringify(empty, null, 2) + "\n", ctx);
       if (!w.ok) throw w.error;
-      const d = await sandbox.env.createDir(joinPath(sandbox.root, "output"), { recursive: true }, ctx);
-      if (!d.ok) throw d.error;
     }
   }
 
-  private async openHarness(
+  private async openCase(
     id: string,
     agent: Agent,
+    root: Node,
     metadata: Record<string, unknown>,
     storage: Storage,
     sandbox: Sandbox | undefined,
     started: RecordedEvent | undefined,
   ): Promise<LiveCase> {
-    const live = { id, agent, metadata, sandbox, lastEntry: 0, turns: 0, stopping: false } as LiveCase;
+    const secrets = new Map<string, string>();
+    for (const name of agent.secrets ?? []) {
+      const value = await this.plugs.secrets.get(agent.name, name);
+      if (value !== undefined) secrets.set(name, value);
+    }
+    const live = {
+      id, agent, root, metadata, sandbox, secrets,
+      lookups: new Map(), produced: new Map(), lookupCount: 0, answersVersion: 0,
+      lastEntry: 0, turns: 0, stopping: false,
+    } as unknown as LiveCase;
+    const secret = (name: string) => {
+      if (!(agent.secrets ?? []).includes(name)) throw new Error(`Secret "${name}" isn't named in the agent's secrets`);
+      const value = secrets.get(name);
+      if (value === undefined) throw new Error(`Secret "${name}" has no value`);
+      return value;
+    };
+    Object.assign(live, {
+      validator: new Validator(root, {
+        metadata,
+        secret,
+        found: async (pattern, key) => live.lookups.get(pattern)?.get(String(key)),
+        produced: (tool) => [...(live.produced.get(tool) ?? [])],
+        fileExists: async (path) => {
+          if (!sandbox) return false;
+          const r = await sandbox.env.exists(join(sandbox.root, path), ctx);
+          return r.ok && r.value;
+        },
+      }),
+    });
+
     const registry = createRegistry();
     registry.install(CodingTools);
-    registry.install(await this.caseExtension(live));
+    registry.install(this.caseExtension(live, secret));
     for (const ext of agent.extensions ?? []) registry.install(ext);
     const harness = await Harness.open(storage, { models: this.plugs.models, registry, env: () => sandbox?.env }, ctx);
     const [provider, ...rest] = agent.model.split("/");
@@ -237,7 +277,7 @@ export class Core {
       agent: {
         model: { provider: provider!, modelId: rest.join("/") },
         cwd: sandbox?.root,
-        instructions: instructions(agent),
+        instructions: instructions(agent, root),
         maxTurns: agent.turnLimit?.turns ?? DEFAULT_TURN_LIMIT,
         ...(agent.compaction ? { compaction: agent.compaction } : {}),
       },
@@ -245,6 +285,24 @@ export class Core {
     });
     Object.assign(live, { harness, conversation });
     this.open.set(id, live);
+    if (sandbox) {
+      const r = await sandbox.env.readTextFile(join(sandbox.root, ANSWERS_FILE), ctx);
+      if (r.ok) live.lastChecked = r.value;
+    }
+
+    // Restore lookups and tool results from the record.
+    for (const entry of await allEntries(conversation)) {
+      if (!EventEntry.is(entry)) continue;
+      const e = entry.data as RecordedEvent;
+      if (e.type === "lookup") {
+        live.lookupCount++;
+        const items = JSON.parse(new TextDecoder().decode((await this.plugs.files.get(id, e.ref)) ?? new TextEncoder().encode("[]"))) as unknown[];
+        this.remember(live, e.field, items);
+      }
+      if (e.type === "tool.produced") live.produced.set(e.tool, [...(live.produced.get(e.tool) ?? []), e.value]);
+      if (e.type === "answers.validated") live.answersVersion = e.version;
+    }
+
     const watch = await conversation.watch(ctx);
     let pumping = Promise.resolve();
     watch.start(async () => {
@@ -256,7 +314,15 @@ export class Core {
     return live;
   }
 
-  /** Read entries written since the last look and tell listeners. */
+  private remember(live: LiveCase, field: string, items: unknown[]): void {
+    const node = nodeAt(live.root, field);
+    if (!node?.lookup) return;
+    let map = live.lookups.get(field);
+    if (!map) live.lookups.set(field, (map = new Map()));
+    for (const item of items) map.set(String(node.lookup.key(item as never)), item);
+  }
+
+  /** Reads entries written since the last look and tells listeners. */
   private async pump(live: LiveCase): Promise<void> {
     const page = await live.conversation.entries({ minEntryId: (live.lastEntry + 1) as never, order: "ascending" }, 500, undefined, ctx);
     for (const entry of page.items) {
@@ -266,88 +332,154 @@ export class Core {
     }
   }
 
-  private async record(live: LiveCase, event: RecordedEvent): Promise<void> {
-    await live.conversation.commit(async (tx) => void (await tx.appendEntry(EventEntry, live.conversation.id, { data: event as RecordedEvent & Json })), ctx);
-    await this.pump(live);
+  private async record(live: LiveCase, event: RecordedEvent, commit?: CommitFn): Promise<void> {
+    const write = async (tx: import("@earendil-works/pi-durable").Tx) => void (await tx.appendEntry(EventEntry, live.conversation.id, { data: event as RecordedEvent & Json }));
+    if (commit) await commit(write);
+    else await live.conversation.commit(write, ctx);
+    if (!commit) await this.pump(live);
   }
 
-  private async caseExtension(live: LiveCase): Promise<Extension> {
+  /** Validates answers.json if it changed (or always, with `force`), saves a version and returns the pass. */
+  private async check(live: LiveCase, options: { force?: boolean; final?: boolean; commit?: CommitFn }): Promise<Pass | undefined> {
+    if (!live.sandbox) return undefined;
+    const read = await live.sandbox.env.readTextFile(join(live.sandbox.root, ANSWERS_FILE), ctx);
+    const text = read.ok ? read.value : "";
+    if (!options.force && !options.final && text === live.lastChecked) return undefined;
+    live.lastChecked = text;
+    const pass = await live.validator.pass(text, { final: options.final, fresh: options.final });
+    if (pass.kind === "crashed") return pass;
+    const before = live.lastPass;
+    live.lastPass = pass;
+    await live.sandbox.writeProtected("case/status.json", JSON.stringify(Object.fromEntries(Object.entries(pass.statuses).map(([p, s]) => [p, label(s)])), null, 2) + "\n");
+    if (before && JSON.stringify([before.answers, before.statuses]) === JSON.stringify([pass.answers, pass.statuses])) return pass;
+    live.answersVersion += 1;
+    await this.record(
+      live,
+      { type: "answers.validated", version: live.answersVersion, answers: pass.answers as Record<string, Json>, statuses: pass.statuses as never, found: pass.found as Record<string, Json> },
+      options.commit,
+    );
+    return pass;
+  }
+
+  private caseExtension(live: LiveCase, secret: (name: string) => string): Extension {
     const agent = live.agent;
-    const secrets = new Map<string, string>();
-    for (const name of agent.secrets ?? []) {
-      const value = await this.plugs.secrets.get(agent.name, name);
-      if (value !== undefined) secrets.set(name, value);
-    }
-    const tools = [];
+    const toolCtx = (context: Context): ToolContext => ({ caseId: live.id, metadata: live.metadata, signal: context.abortSignal ?? new AbortController().signal, secret });
+    const commitOf = (api: ToolExecutionApi): CommitFn => (change) => api.commit(change, ctx);
+
+    const tools: ToolRegistration[] = [];
     for (const [name, def] of Object.entries(agent.tools ?? {})) {
-      const parameters = obj(Object.fromEntries(Object.entries(def.input as Record<string, { schema: Schema }>).map(([k, f]) => [k, f.schema])));
       tools.push(
         defineTool({
           name,
           description: def.description,
-          parameters,
-          execute: async (args: unknown, _api, context) => {
-            const toolCtx: ToolContext = {
-              caseId: live.id,
-              metadata: live.metadata,
-              signal: context.abortSignal ?? new AbortController().signal,
-              secret: (secretName) => {
-                if (!(agent.secrets ?? []).includes(secretName)) throw new Error(`Secret "${secretName}" isn't named in the agent's secrets`);
-                const value = secrets.get(secretName);
-                if (value === undefined) throw new Error(`Secret "${secretName}" has no value`);
-                return value;
-              },
-            };
-            const result = await def.run(args as never, toolCtx);
-            const text = typeof result === "string" ? result : JSON.stringify(result ?? null, null, 2);
-            return { output: [{ type: "text" as const, text }] };
+          parameters: jsonSchema(schema.group(def.input)) as never,
+          execute: async (args: unknown, api, context) => {
+            const result = await def.run(args as never, toolCtx(context));
+            const value = JSON.parse(JSON.stringify(result ?? null)) as Json;
+            live.produced.set(name, [...(live.produced.get(name) ?? []), value]);
+            await this.record(live, { type: "tool.produced", tool: name, value }, commitOf(api));
+            return { output: [{ type: "text" as const, text: typeof result === "string" ? result : JSON.stringify(result ?? null, null, 2) }] };
           },
         }),
       );
     }
-    const validate = defineTool({
-      name: "validate",
-      description: `Check ${ANSWERS_FILE} against the schema and the agent's checks, and save it as a new version. Call it after every change to the answers.`,
-      parameters: obj({}),
-      execute: async (_args, api, context) => {
-        if (!live.sandbox || !api.env) throw new Error("No sandbox");
-        const result = await checkAnswers(agent, live.metadata, api.env, live.sandbox.root, context);
-        if (result.kind === "crashed") {
-          throw new Error("The agent's checks crashed. This is a bug in the agent's code, not in your answers; a developer has to fix it.");
-        }
-        const version = await this.saveVersion(live, result, "agent", (tx) => api.commit(tx, context));
-        const empty = Object.keys(agent.answers).filter((n) => result.answers[n] === null || result.answers[n] === undefined);
-        const lines = [`Saved as version ${version}.`];
-        if (result.problems.length > 0) lines.push(`Problems:\n${formatProblems(result.problems)}`);
-        if (empty.length > 0) lines.push(`Still empty: ${empty.join(", ")}`);
-        if (result.problems.length === 0 && empty.length === 0) lines.push("Every field is filled and every check passes.");
-        return { output: [{ type: "text" as const, text: lines.join("\n") }] };
+
+    const lookupFields = fieldsOf(live.root).filter((f) => f.node.lookup);
+    if (lookupFields.length > 0) {
+      const lines = lookupFields.map(({ pattern, node }) => {
+        const inputs = Object.entries(node.lookup!.input as Record<string, Node>).map(([k, n]) => `${k}${n.isOptional ? "?" : ""}: ${n.kind}`);
+        return `- ${pattern}: { ${inputs.join(", ")} }`;
+      });
+      tools.push(
+        defineTool({
+          name: "lookup",
+          description: `Search for candidate values for a field. Pass the field and its inputs; the results are written to a file under results/ and you get its path. A lookup doesn't set the answer: read the file, then write the chosen value into answers.json. Lookups and their inputs:\n${lines.join("\n")}`,
+          parameters: { type: "object", properties: { field: { type: "string", enum: lookupFields.map((f) => f.pattern) } }, required: ["field"], additionalProperties: true } as never,
+          execute: async (args: unknown, api, context) => {
+            const { field, ...input } = args as { field: string } & Record<string, unknown>;
+            const node = nodeAt(live.root, field);
+            if (!node?.lookup) throw new Error(`failed: ${field} has no lookup`);
+            const inputCheck = await new Validator(schema.group(node.lookup.input), stubOptions(live.metadata)).pass(JSON.stringify(input), { final: true });
+            if (inputCheck.kind !== "checked" || !inputCheck.complete) {
+              const problems = inputCheck.kind === "checked" ? Object.entries(inputCheck.statuses).map(([p, s]) => `${p} ${label(s)}`) : [];
+              throw new Error(`failed: ${problems.join("; ")}`);
+            }
+            const pass = (await this.check(live, { force: true, commit: commitOf(api) })) ?? live.lastPass;
+            const view = pass && pass.kind === "checked" ? pass : undefined;
+            const reads = new Map<string, true>();
+            const answers = view ? readTracker(substitute(view.answers, view.found), "", reads) : {};
+            const invalidRead = () => [...reads.keys()].find((r) => view && Object.keys(view.statuses).some((p) => r === p || r.startsWith(`${p}.`) || r.startsWith(`${p}[`)));
+            const emptyRead = () => [...reads.keys()].find((r) => getAt(view?.answers, r) == null && nodeAt(live.root, patternOf(r))?.isOptional === false);
+            let items: unknown[];
+            try {
+              items = await node.lookup.run(input as never, { ...toolCtx(context), answers });
+            } catch (error) {
+              const bad = invalidRead();
+              const empty = emptyRead();
+              throw new Error(bad ? `failed: needs a valid ${bad} first` : empty ? `failed: needs ${empty} first` : `failed: ${(error as Error).message}`);
+            }
+            const bad = invalidRead();
+            if (bad) throw new Error(`failed: needs a valid ${bad} first`);
+            const empty = emptyRead();
+            if (empty) throw new Error(`failed: needs ${empty} first`);
+            if (!Array.isArray(items)) throw new Error("failed: the lookup didn't return a list");
+            live.lookupCount++;
+            const base = node.lookup.file ? node.lookup.file(input as never) : `${field.replace(/[^A-Za-z0-9]+/g, "-")}-${live.lookupCount}`;
+            const name = base.includes(".") ? base : `${base}${node.lookup.format ? ".txt" : ".jsonl"}`;
+            if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error(`failed: results file name "${name}" may only use letters, digits, dots, dashes and underscores`);
+            const content = node.lookup.format ? node.lookup.format(items) : items.map((i) => JSON.stringify(i)).join("\n") + (items.length ? "\n" : "");
+            await live.sandbox!.writeProtected(`results/${name}`, content);
+            const ref = `lookups/${live.lookupCount}.json`;
+            await this.plugs.files.put(live.id, ref, new TextEncoder().encode(JSON.stringify(items)));
+            this.remember(live, field, items);
+            await this.record(live, { type: "lookup", field, input: input as Record<string, Json>, file: `results/${name}`, count: items.length, ref }, commitOf(api));
+            const hint = typeof node.lookup.hint === "function" ? node.lookup.hint(input as never, items) : node.lookup.hint;
+            return { output: [{ type: "text" as const, text: `ok: ${items.length} result${items.length === 1 ? "" : "s"} in results/${name}.${hint ? ` ${hint}` : ""}` }] };
+          },
+        }),
+      );
+    }
+
+    tools.push(
+      defineTool({
+        name: "validate",
+        description: `Check ${ANSWERS_FILE} now and list every problem. Writes to ${ANSWERS_FILE} are checked automatically; use this to see the whole picture.`,
+        parameters: { type: "object", properties: {}, additionalProperties: false } as never,
+        execute: async (_args, api) => {
+          const pass = await this.check(live, { force: true, commit: commitOf(api) });
+          if (!pass) throw new Error("No sandbox");
+          if (pass.kind === "crashed") throw new Error(`The agent's validation code crashed at ${pass.path}. This is a bug in the agent's code, not in your answers.`);
+          const lines = Object.entries(pass.statuses).map(([p, s]) => `${p}: ${label(s)}`);
+          return { output: [{ type: "text" as const, text: lines.length ? lines.join("\n") : "No problems so far." }] };
+        },
+      }),
+    );
+
+    const afterWrite = (tool: ToolRegistration): ToolRegistration => ({
+      ...tool,
+      execute: async (args: never, api: ToolExecutionApi, context: Context) => {
+        const result = (await tool.execute(args, api, context)) as ToolExecutionResult;
+        const pass = await this.check(live, { commit: commitOf(api) });
+        if (!pass) return result;
+        const text =
+          pass.kind === "crashed"
+            ? `${ANSWERS_FILE} checked: the agent's validation code crashed at ${pass.path}. This is a bug in the agent's code, not in your answers.`
+            : pass.report.length
+              ? `${ANSWERS_FILE} checked:\n${pass.report.map((l) => `  ${l}`).join("\n")}`
+              : `${ANSWERS_FILE} checked: no new problems.`;
+        const base = result.output ?? [{ type: "text" as const, text: api.retainedOutput().text }];
+        return { ...result, output: [...base, { type: "text" as const, text: `\n${text}` }] };
       },
     });
-    return defineExtension({ name: "preprocess", tools: [...tools, validate] });
-  }
 
-  private async saveVersion(
-    live: LiveCase,
-    result: Extract<CheckResult, { kind: "checked" }>,
-    by: "agent",
-    commit: (change: (tx: import("@earendil-works/pi-durable").Tx) => Promise<number>) => Promise<number>,
-  ): Promise<number> {
-    const version = await commit(async (tx) => {
-      const doc = await tx.doc(AnswersDoc, live.conversation.id);
-      doc.version += 1;
-      doc.answers = result.answers as Record<string, Json>;
-      doc.problems = [...result.problems];
-      await tx.appendEntry(EventEntry, live.conversation.id, {
-        data: { type: "answers.validated", version: doc.version, answers: result.answers as Record<string, Json>, problems: [...result.problems], by } as RecordedEvent & Json,
-      });
-      return doc.version;
+    return defineExtension({
+      name: "preprocess",
+      tools,
+      wraps: [wrapTool(createWriteTool(), afterWrite as never), wrapTool(createEditTool(), afterWrite as never), wrapTool(createBashTool(), afterWrite as never)],
     });
-    await live.sandbox?.writeCaseFile("status.json", JSON.stringify({ version, problems: result.problems }, null, 2) + "\n");
-    return version;
   }
 
-  /** After each run: wait for the agent to stop, then decide what the case does next. */
+  /** After each run: waits for the agent to stop, then decides what the case does next. */
   private async drive(live: LiveCase): Promise<void> {
     try {
       for (;;) {
@@ -364,31 +496,24 @@ export class Core {
           return await this.release(live, { keepSandbox: true });
         }
         if (!live.sandbox) return;
-        const result = await checkAnswers(live.agent, live.metadata, live.sandbox.env, live.sandbox.root, ctx);
-        if (result.kind === "crashed") {
-          await this.record(live, { type: "case.waiting", reason: "error", detail: `The agent's checks crashed:\n${result.error}` });
+        const pass = await this.check(live, { final: true });
+        if (!pass) return;
+        if (pass.kind === "crashed") {
+          await this.record(live, { type: "case.waiting", reason: "error", detail: `The agent's validation code crashed at ${pass.path}:\n${pass.error}` });
           return await this.release(live, { keepSandbox: true });
         }
-        const current = await live.harness.snapshot(AnswersDoc, live.conversation.id, ctx);
-        if (!current || JSON.stringify(current.answers) !== JSON.stringify(result.answers) || current.version === 0) {
-          await this.saveVersion(live, result, "agent", (change) => live.conversation.commit(change, ctx));
-        }
-        if (!result.complete) {
+        if (!pass.complete) {
+          const problems = Object.entries(pass.statuses).map(([p, s]) => `- ${p}: ${label(s)}`);
           const nudged = (await this.getCase(live.id)).events.some((e) => e.type === "case.nudged");
           if (nudged) {
-            await this.record(live, { type: "case.waiting", reason: "unfinished", detail: formatProblems(result.problems) || "Some fields are empty" });
+            await this.record(live, { type: "case.waiting", reason: "unfinished", detail: problems.join("\n") });
             return await this.release(live, { keepSandbox: true });
           }
-          const empty = Object.keys(live.agent.answers).filter((n) => result.answers[n] === null || result.answers[n] === undefined);
-          const lines = [`${NUDGE_MARK} The case isn't finished yet.`];
-          if (result.problems.length > 0) lines.push(`Problems:\n${formatProblems(result.problems)}`);
-          if (empty.length > 0) lines.push(`Still empty: ${empty.join(", ")}`);
-          lines.push(`Fix ${ANSWERS_FILE}, call validate, then say you're done.`);
           await this.record(live, { type: "case.nudged" });
-          await live.conversation.submit({ type: "input", content: lines.join("\n") }, ctx);
+          await live.conversation.submit({ type: "input", content: `The case isn't finished yet:\n${problems.join("\n")}\nFix ${ANSWERS_FILE}, then say you're done.` }, ctx);
           continue;
         }
-        await this.finish(live, result.answers);
+        await this.finish(live, pass.answers);
         return;
       }
     } catch (error) {
@@ -403,13 +528,13 @@ export class Core {
     const sandbox = live.sandbox!;
     const outputs: string[] = [];
     const walk = async (rel: string): Promise<void> => {
-      const listed = await sandbox.env.listDir(joinPath(sandbox.root, rel), ctx);
+      const listed = await sandbox.env.listDir(join(sandbox.root, rel), ctx);
       if (!listed.ok) return;
       for (const info of listed.value) {
         const child = `${rel}/${info.name}`;
         if (info.kind === "directory") await walk(child);
         else if (info.kind === "file") {
-          const data = await sandbox.env.readBinaryFile(joinPath(sandbox.root, child), ctx);
+          const data = await sandbox.env.readBinaryFile(join(sandbox.root, child), ctx);
           if (data.ok) {
             await this.plugs.files.put(live.id, child, data.value);
             outputs.push(child);
@@ -433,39 +558,84 @@ export class Core {
       else await live.sandbox.destroy().catch(() => {});
     }
   }
-
 }
+
+type CommitFn = (change: (tx: import("@earendil-works/pi-durable").Tx) => Promise<void>) => Promise<void>;
 
 export function createCore(options: CoreOptions): Core {
   return new Core(options);
 }
 
-const NUDGE_MARK = "[preprocess]";
+function resolveSchema(agent: Agent, metadata: Record<string, unknown>): Node {
+  const root = typeof agent.answers === "function" ? agent.answers({ metadata: metadata as never }) : agent.answers;
+  if (root.kind !== "group") throw new Error(`Agent "${agent.name}": answers must be a schema.group`);
+  return root;
+}
 
+function stubOptions(metadata: Record<string, unknown>) {
+  return {
+    metadata,
+    found: async () => undefined,
+    produced: () => [],
+    secret: () => {
+      throw new Error("no secrets here");
+    },
+    fileExists: async () => false,
+  };
+}
 
-function instructions(agent: Agent): string {
-  const fields = describeFields(agent.answers);
+function join(root: string, rel: string): string {
+  return root.endsWith("/") ? root + rel : `${root}/${rel}`;
+}
+
+function substitute(answers: Record<string, unknown>, found: Record<string, unknown>): Record<string, unknown> {
+  const copy = structuredClone(answers);
+  for (const [path, item] of Object.entries(found)) {
+    const segs = path.replace(/\[(\d+)\]/g, ".$1").split(".");
+    let cur = copy as Record<string, unknown>;
+    for (const s of segs.slice(0, -1)) cur = cur[s] as Record<string, unknown>;
+    cur[segs.at(-1)!] = item;
+  }
+  return copy;
+}
+
+function readTracker(value: unknown, path: string, reads: Map<string, true>): any {
+  if (value === null || typeof value !== "object") return value;
+  return new Proxy(value as object, {
+    get(target, prop, receiver) {
+      if (typeof prop === "symbol") return Reflect.get(target, prop, receiver);
+      const v = Reflect.get(target, prop, receiver);
+      if (Array.isArray(target) && !/^\d+$/.test(prop)) return v;
+      const child = Array.isArray(target) ? `${path}[${prop}]` : path ? `${path}.${prop}` : prop;
+      reads.set(child, true);
+      return readTracker(v, child, reads);
+    },
+  });
+}
+
+function instructions(agent: Agent, root: Node): string {
+  const hasLookups = fieldsOf(root).some((f) => f.node.lookup);
   return [
     "You work on one case. Your working folder is the case folder:",
-    "- input/ holds the case's files. They are read-only.",
-    "- case/schema.json describes the answer fields; case/metadata.json holds the case's metadata; case/status.json shows the last validation. These are read-only.",
-    `- ${ANSWERS_FILE} is where you write your answers, as one JSON object with exactly these fields: ${Object.entries(fields)
-      .map(([n, f]) => `${n} (${f.kind}${f.item ? ` of ${f.item}` : ""}${f.description ? `: ${f.description}` : ""})`)
-      .join("; ")}.`,
+    "- input/ holds the case's files.",
+    "- case/answers.d.ts describes the answers to fill in, as a TypeScript interface. case/metadata.json holds the case's metadata. case/status.json lists current problems.",
+    `- ${ANSWERS_FILE} is where you write the answers, as JSON matching case/answers.d.ts.`,
     "- output/ is for files you make. A file field holds a path such as output/report.pdf.",
-    `After every change to ${ANSWERS_FILE}, call validate and fix what it reports. When every field is filled and validate passes, say you're done in one short message.`,
+    ...(hasLookups ? ["- results/ holds the results of the lookup tool."] : []),
+    "input/, case/ and results/ are read-only.",
+    `Fill in fields as you're sure of them. Every write to ${ANSWERS_FILE} is checked and you're told about new problems; fix a field's problems before building on it. When everything is filled in and there are no problems, say you're done in one short message.`,
     "",
     agent.instructions,
   ].join("\n");
 }
 
-function kickoff(agent: Agent, metadata: Record<string, unknown>, files: readonly CaseFile[]): string {
-  const lines = ["A new case."];
-  lines.push(Object.keys(metadata).length > 0 ? `Metadata: ${JSON.stringify(metadata)}` : "No metadata.");
-  lines.push(files.length > 0 ? `Files: ${files.map((f) => `input/${f.name}`).join(", ")}` : "No files.");
-  lines.push(`Work through it and fill in ${ANSWERS_FILE}.`);
-  void agent;
-  return lines.join("\n");
+function kickoff(metadata: Record<string, unknown>, files: readonly CaseFile[]): string {
+  return [
+    "A new case.",
+    Object.keys(metadata).length > 0 ? `Metadata: ${JSON.stringify(metadata)}` : "No metadata.",
+    files.length > 0 ? `Files: ${files.map((f) => `input/${f.name}`).join(", ")}` : "No files.",
+    `Work through it and fill in ${ANSWERS_FILE}.`,
+  ].join("\n");
 }
 
 async function allEntries(conversation: Conversation): Promise<EntryRecord[]> {
@@ -506,15 +676,16 @@ function buildView(id: string, entries: EntryRecord[]): CaseView {
   let failure: CaseView["failure"];
   let answers: Record<string, unknown> = {};
   let answersVersion = 0;
+  let problems: Record<string, Status> = {};
   let outputs: string[] = [];
   for (const e of events) {
     if (e.type === "case.waiting") (status = "waiting"), (waiting = e.detail ? { reason: e.reason, detail: e.detail } : { reason: e.reason });
     if (e.type === "case.resumed") (status = "running"), (waiting = undefined);
     if (e.type === "case.failed") (status = "failed"), (failure = e.detail ? { reason: e.reason, detail: e.detail } : { reason: e.reason });
-    if (e.type === "case.finished") (status = "finished"), (waiting = undefined), (outputs = e.outputs);
-    if (e.type === "answers.validated") (answers = e.answers), (answersVersion = e.version);
+    if (e.type === "case.finished") (status = "finished"), (waiting = undefined), (outputs = e.outputs), (answers = e.answers);
+    if (e.type === "answers.validated") (answers = e.answers), (answersVersion = e.version), (problems = e.statuses);
   }
-  return { id, agent: started.agent, status, ...(waiting ? { waiting } : {}), ...(failure ? { failure } : {}), answers, answersVersion, outputs, events };
+  return { id, agent: started.agent, status, ...(waiting ? { waiting } : {}), ...(failure ? { failure } : {}), answers, answersVersion, problems, outputs, events };
 }
 
 function newCaseId(): string {

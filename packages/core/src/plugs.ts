@@ -43,15 +43,15 @@ export interface SandboxSpec {
 }
 
 /**
- * A case's machine. `root` is the case folder as the agent sees it:
- * `input/` (read-only), `case/` (read-only, written by the core), `answers.json`, and `output/`.
+ * A case's machine. `root` is the case folder as the agent sees it: `input/`, `case/` and `results/` (read-only to
+ * the agent), `answers.json`, and `output/`.
  */
 export interface Sandbox {
   readonly root: string;
   /** How tools touch the machine: pi-durable's environment interface. */
   readonly env: ExecutionEnv;
-  /** Write a file under `case/`, which the agent can read but not change. */
-  writeCaseFile(name: string, content: string): Promise<void>;
+  /** Write a file under `case/` or `results/`, which the agent can read but not change. */
+  writeProtected(path: string, content: string): Promise<void>;
   /** Stop the machine. Its files stay until `destroy`. */
   sleep(): Promise<void>;
   /** Delete the machine and its files. */

@@ -4,8 +4,6 @@ Write an agent in TypeScript, hand it a case, and let it work: in a sandbox, wit
 
 Apache 2.0. No account, no cloud. It runs on Node, and every part that depends on where it runs is a plug.
 
-> Status: early. Slice 1 of 4 is here: one case, end to end. Approvals, sign-off and the rest are coming.
-
 ## Try it
 
 You need Node 24, pnpm, and a model key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `OPENROUTER_API_KEY`).
@@ -25,30 +23,42 @@ Stop with Ctrl-C at any point and pick the case up again with `pnpm preprocess r
 ## Writing an agent
 
 ```ts
-import { defineAgent, field, tool } from "@preprocess/core";
+import { defineAgent, schema, tool } from "@preprocess/core";
 
 export default defineAgent({
   name: "invoice-check",
   model: "anthropic/claude-sonnet-5-5",
   instructions: "Check the invoice against the customer's contract.",
-  metadata: { customerId: field.text() },
-  answers: { summary: field.text(), total: field.number(), report: field.file() },
-  checks: ({ answers }) => (answers.total < 0 ? [{ field: "total", problem: "Can't be negative" }] : []),
-  tools: {
-    lookupCustomer: tool({
-      description: "Get a customer's contract terms",
-      input: { id: field.text() },
-      run: async ({ id }, ctx) => crm(ctx.secret("CRM_TOKEN")).get(id),
+  metadata: { customerId: schema.text() },
+  answers: schema.group({
+    contract: schema.text({
+      lookup: {
+        input: { customerId: schema.text() },
+        run: async ({ customerId }, ctx) => crm(ctx.secret("CRM_TOKEN")).contracts(customerId),
+        key: (c) => c.id,
+        hint: "One contract per line as JSON: id, unitPrice, discount",
+      },
     }),
-  },
+    total: schema.number({ validate: (t, { answers }) => t >= 0 || "Can't be negative" }),
+    decision: schema.choice(["approve", "dispute"]),
+    note: schema.formatted().optional(),
+    report: schema.file(),
+  }, {
+    checks: { noteOnDispute: ({ answers }) => answers.decision !== "dispute" || !!answers.note || "Explain the dispute" },
+  }),
+  tools: { openTicket: tool({ description: "Open a ticket", input: { title: schema.text() }, run: async ({ title }) => tickets.create(title) }) },
   secrets: ["CRM_TOKEN"],
   sandbox: { size: "small", network: "default" },
 });
 ```
 
-The agent works in a case folder: `input/` holds the case's files (read-only), `answers.json` holds its answers, `output/` holds files it makes, and `case/` shows it the schema and the last validation. Its `validate` tool runs your schema and checks and saves each version. When it says it's done, the core checks once more; an unfinished case is nudged once, then waits for a person.
+Fields: `group`, `list`, `text`, `number`, `boolean`, `date`, `file`, `formatted` (Markdown), `structured` (any JSON) and `choice`, each with `.optional()` and `.describe()`. `answers` can also be a function of the metadata.
 
-Field types: `text`, `number`, `file`, `list`, `formatted` (Markdown) and `structured` (any JSON).
+- **`validate`** on any field returns `true`, a message, or a list of problems. It gets `answers`, `item` (its list item), `found` (what a lookup found for the value) and `produced(tool)` (what a tool returned in this case). Named `checks` on the root group cover rules across fields.
+- **`lookup`** on a field is a search the agent can run through the built-in `lookup` tool. Results go to a file under `results/`; the agent gets back `ok: N results in <file>. <hint>` or `failed: <reason>`. By default, a lookup field only accepts values its lookup found (`strict: false` turns that off), and in rules its value is the found item.
+- **Validation is progressive.** Every write to `answers.json` validates what changed and tells the agent about new problems. A rule that reads an invalid field is blocked until that field is fixed; rules re-run when what they read changes. Empty fields aren't problems until the agent says it's done.
+
+The agent works in a case folder: `input/` holds the case's files, `case/answers.d.ts` the answer's schema as a TypeScript interface, `case/status.json` the current problems, `results/` lookup results (all read-only), `answers.json` its answers and `output/` files it makes. When it says it's done, everything is validated again; an unfinished case is nudged once, then waits for a person.
 
 ## Running it in your own system
 

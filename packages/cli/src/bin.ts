@@ -77,14 +77,20 @@ function print(event: CaseEvent): void {
     }
     case "tool.result":
       if (event.isError) return console.log(`    ✗ ${event.name}: ${short(event.text, 160)}`);
-      if (event.name === "validate") return;
-      return console.log(`    → ${short(event.text, 160)}`);
-    case "answers.validated":
+      if (event.name === "validate" || event.name === "lookup") return;
+      return console.log(`    → ${short(event.text.split("\nanswers.json checked")[0]!, 160)}`);
+    case "answers.validated": {
+      const problems = Object.entries(event.statuses);
       return console.log(
-        event.problems.length === 0
+        problems.length === 0
           ? `    answers version ${event.version}: no problems`
-          : `    answers version ${event.version}: ${event.problems.map((p) => (p.field ? `${p.field}: ${p.problem}` : p.problem)).join("; ")}`,
+          : `    answers version ${event.version}: ${problems.map(([p, s]) => `${p}: ${s.state === "invalid" ? "" : `${s.state}: `}${s.message}`).join("; ")}`,
       );
+    }
+    case "lookup":
+      return console.log(`    lookup ${event.field}: ${event.count} results in ${event.file}`);
+    case "tool.produced":
+      return;
     case "case.nudged":
       return console.log(`▸ not finished yet; the agent is asked once to finish`);
     case "case.waiting":
@@ -129,7 +135,8 @@ if (command === "dev") {
     let value: unknown = raw;
     const field = (agent.metadata ?? {})[pair.slice(0, at)] as { kind?: string } | undefined;
     if (field?.kind === "number") value = Number(raw);
-    else if (field?.kind === "structured" || field?.kind === "list") value = JSON.parse(raw);
+    else if (field?.kind === "boolean") value = raw === "true";
+    else if (field?.kind === "structured" || field?.kind === "list" || field?.kind === "group") value = JSON.parse(raw);
     metadata[pair.slice(0, at)] = value;
   }
   const files = await Promise.all((values.file ?? []).map(async (p) => ({ name: basename(p), data: new Uint8Array(await readFile(p)) })));

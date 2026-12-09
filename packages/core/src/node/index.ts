@@ -105,7 +105,7 @@ export function bareSandbox(dir: string): SandboxPlug {
 
 /**
  * Gondolin micro-VMs (https://github.com/earendil-works/gondolin). The case folder is mounted into the VM at the same
- * path; `input/` and `case/` are mounted read-only. File tools work on the folder from the host, behind a check that
+ * path; `input/`, `case/` and `results/` are mounted read-only. File tools work on the folder from the host, behind a check that
  * keeps every path inside it; commands run in the VM. The network setting is enforced by Gondolin's host-side
  * HTTP policy.
  */
@@ -129,6 +129,7 @@ export function gondolinSandbox(dir: string): SandboxPlug {
               [root]: new RealFSProvider(root),
               [join(root, "input")]: new ReadonlyProvider(new RealFSProvider(join(root, "input"))),
               [join(root, "case")]: new ReadonlyProvider(new RealFSProvider(join(root, "case"))),
+              [join(root, "results")]: new ReadonlyProvider(new RealFSProvider(join(root, "results"))),
             },
           },
         } as never).then((v: InstanceType<typeof VM>) => (vm = v)));
@@ -177,6 +178,7 @@ async function prepareRoot(dir: string, spec: SandboxSpec): Promise<string> {
   const root = join(resolve(dir), safe(spec.caseId));
   await mkdir(join(root, "input"), { recursive: true });
   await mkdir(join(root, "case"), { recursive: true });
+  await mkdir(join(root, "results"), { recursive: true });
   await mkdir(join(root, "output"), { recursive: true });
   for (const f of spec.input) {
     const p = join(root, "input", f.name);
@@ -192,9 +194,10 @@ function folderSandbox(root: string, env: ExecutionEnv, stop: () => Promise<void
   return {
     root,
     env,
-    async writeCaseFile(name, content) {
-      if (!/^[^/\\]+$/.test(name)) throw new Error(`Bad case file name "${name}"`);
-      const p = join(root, "case", name);
+    async writeProtected(path, content) {
+      const m = /^(case|results)\/([^/\\]+)$/.exec(path);
+      if (!m || m[2] === "." || m[2] === "..") throw new Error(`Bad protected file path "${path}"`);
+      const p = join(root, m[1]!, m[2]!);
       if (existsSync(p)) await chmod(p, 0o644);
       await writeFile(p, content);
       await chmod(p, 0o444);
@@ -207,7 +210,7 @@ function folderSandbox(root: string, env: ExecutionEnv, stop: () => Promise<void
   };
 }
 
-const READ_ONLY = ["input", "case"];
+const READ_ONLY = ["input", "case", "results"];
 const WRITES = new Set(["writeFile", "appendFile", "truncateFile", "createDir", "remove"]);
 const PATH_FIRST = new Set([
   "absolutePath", "readTextFile", "openTextLineReader", "readTextLines", "readBinaryFile", "openBinaryReader",
@@ -217,7 +220,7 @@ const PATH_FIRST = new Set([
 
 /**
  * pi-durable's Node environment, kept inside the case folder: every path must resolve, symlinks included, to a place
- * inside `root`, and nothing under `input/` or `case/` may be written. Commands go to `exec` when given.
+ * inside `root`, and nothing under `input/`, `case/` or `results/` may be written. Commands go to `exec` when given.
  */
 function guardedEnv(root: string, inner: NodeExecutionEnv, exec: ExecutionEnv["exec"] | undefined): ExecutionEnv {
   const check = async (path: string, write: boolean): Promise<string> => {

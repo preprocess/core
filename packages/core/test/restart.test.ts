@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createCore, defineAgent, field, tool } from "../src/index.ts";
+import { createCore, defineAgent, schema, tool } from "../src/index.ts";
 import { call, say, setup, writeAnswers } from "./helpers.ts";
 
 function agentWith(calls: { n: number }, started: () => void, instructions = "Work.") {
@@ -7,7 +7,7 @@ function agentWith(calls: { n: number }, started: () => void, instructions = "Wo
     name: "slow",
     model: "faux/m",
     instructions,
-    answers: { result: field.text() },
+    answers: schema.group({ result: schema.text() }),
     tools: {
       slow: tool({
         description: "Takes a while",

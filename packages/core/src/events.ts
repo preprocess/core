@@ -1,12 +1,14 @@
-import { defineDoc, defineEntry } from "@earendil-works/pi-durable";
-import type { Problem } from "./agent.ts";
+import { defineEntry } from "@earendil-works/pi-durable";
+import type { Status } from "./validation.ts";
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 /** Events the core writes into a case's record, next to pi-durable's own transcript entries. */
 export type RecordedEvent =
   | { type: "case.started"; agent: string; version: string; metadata: Record<string, Json>; files: string[]; by: { id: string; name?: string } }
-  | { type: "answers.validated"; version: number; answers: Record<string, Json>; problems: Problem[]; by: "agent" | { id: string } }
+  | { type: "answers.validated"; version: number; answers: Record<string, Json>; statuses: Record<string, Status>; found: Record<string, Json> }
+  | { type: "lookup"; field: string; input: Record<string, Json>; file: string; count: number; ref: string }
+  | { type: "tool.produced"; tool: string; value: Json }
   | { type: "case.waiting"; reason: WaitReason; detail?: string }
   | { type: "case.resumed" }
   | { type: "case.nudged" }
@@ -23,16 +25,5 @@ export type CaseEvent = (
 ) & { readonly entry: number };
 
 export const EventEntry = defineEntry<RecordedEvent & Json>("preprocess.event");
-
-/** The answers as last validated, with their version. */
-export const AnswersDoc = defineDoc<{ version: number; answers: Record<string, Json>; problems: Problem[] }>({
-  kind: "preprocess.answers",
-  version: 1,
-  scope: "conversation",
-  history: "latest",
-  fork: "current",
-  initial: () => ({ version: 0, answers: {}, problems: [] }),
-  checkpointWhen: () => true,
-});
 
 export type { Json };
