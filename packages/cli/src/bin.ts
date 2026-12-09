@@ -13,7 +13,7 @@ const HELP = `preprocess: run agents on your machine
   preprocess dev <agent.ts> [--file <path>]... [--meta key=value]... [--as <person>]
       Start a case and follow it to the end.
   preprocess resume <agent.ts> <case-id> [--as <person>]
-      Pick up a case whose process stopped.
+      Pick up a case: one whose process stopped, or one waiting for an approval, a sign-off, a continue or a message.
   preprocess show <case-id> [--full]
       Print a case's record. --full prints everything the agent saw: prompts, messages, tool calls and full results.
 
@@ -109,7 +109,18 @@ function print(event: CaseEvent): void {
       return console.log(`    ${event.approve ? "approved" : "refused"} by ${event.by.id}`);
     case "case.nudged":
       return console.log(`▸ not finished yet; the agent is asked once to finish`);
+    case "signoff.requested":
+      return console.log(`⏸ sign-off needed: ${describeApprover(event.approver)}, on answers version ${event.version}`);
+    case "signoff":
+      return console.log(`    signed off by ${event.by.id} (version ${event.version})`);
+    case "person.message":
+      return console.log(`▸ ${event.by.id}: ${short(event.text, 200)}`);
+    case "case.continued":
+      return console.log(`▸ ${event.by.id} let it continue`);
+    case "run.stopped":
+      return console.log(`▸ stopped by ${event.by.id}`);
     case "case.waiting":
+      if (event.reason === "approval" || event.reason === "signoff") return;
       return console.log(`⏸ case waits: ${event.reason}${event.detail ? `\n  ${event.detail.split("\n").join("\n  ")}` : ""}`);
     case "case.finished":
       return console.log(`✔ case finished`);
@@ -174,19 +185,59 @@ async function follow(core: ReturnType<typeof createCore>, id: string, agent: st
     await core.close();
     process.exit(130);
   });
+  let rl: ReturnType<typeof createInterface> | undefined;
+  const lines: string[] = [];
+  const waiting: ((line: string) => void)[] = [];
+  const ask = async (question: string) => {
+    process.stdout.write(question);
+    if (!rl) {
+      rl = createInterface({ input: process.stdin, terminal: false });
+      rl.on("line", (line) => (waiting.length ? waiting.shift()!(line) : lines.push(line)));
+      rl.on("close", () => waiting.splice(0).forEach((w) => w("")));
+    }
+    const line = lines.length ? lines.shift()! : await new Promise<string>((r) => waiting.push(r));
+    return line.trim();
+  };
+  const yes = (r: string) => ["y", "yes"].includes(r.toLowerCase());
+  const leave = async (why: string) => {
+    console.log(`  ${why}`);
+    await core.close();
+    summary(await core.getCase(id));
+  };
   for (;;) {
     const view = await core.settled(id);
     const pending = view.approvals[0];
-    if (!pending) return summary(view);
-    if (!(await core.mayApprove(person, agent, pending.approver))) {
-      console.log(`  ${person.id} can't answer this; it needs ${describeApprover(pending.approver)}. Resume as someone who can: preprocess resume <agent.ts> ${id} --as <person>`);
-      await core.close();
-      return summary(await core.getCase(id));
+    if (pending) {
+      if (!(await core.mayApprove(person, agent, pending.approver))) {
+        return leave(`${person.id} can't answer this; it needs ${describeApprover(pending.approver)}. Pick it up as someone who can: preprocess resume <agent.ts> ${id} --as <person>`);
+      }
+      await core.answerApproval(pending.id, { by: person, approve: yes(await ask(`  Approve as ${person.id}? [y/n] `)) });
+      continue;
     }
-    const rl = createInterface({ input: process.stdin, output: process.stdout });
-    const reply = (await rl.question(`  Approve as ${person.id}? [y/n] `)).trim().toLowerCase();
-    rl.close();
-    await core.answerApproval(pending.id, { by: person, approve: reply === "y" || reply === "yes" });
+    if (view.waiting?.reason === "signoff") {
+      const requested = view.events.findLast((e) => e.type === "signoff.requested") as Extract<CaseEvent, { type: "signoff.requested" }>;
+      console.log(`\nAnswers (version ${view.answersVersion}):`);
+      for (const [k, v] of Object.entries(view.answers)) console.log(`  ${k}: ${short(v, 300)}`);
+      if (!(await core.mayApprove(person, agent, requested.approver))) {
+        return leave(`${person.id} can't sign off; it needs ${describeApprover(requested.approver)}. Pick it up as someone who can: preprocess resume <agent.ts> ${id} --as <person>`);
+      }
+      if (yes(await ask(`  Sign off version ${view.answersVersion} as ${person.id}? [y/n] `))) {
+        await core.signOff(id, { by: person, answersVersion: view.answersVersion });
+        return summary(await core.getCase(id));
+      }
+    }
+    if (view.waiting?.reason === "turn_limit" && yes(await ask(`  Let it continue? [y/n] `))) {
+      await core.continue(id, { by: person });
+      continue;
+    }
+    if (view.status === "waiting" && ["signoff", "stopped", "unfinished", "error"].includes(view.waiting?.reason ?? "")) {
+      const text = await ask(`  Message to the agent (empty to leave the case waiting): `);
+      if (text) {
+        await core.message(id, { by: person, text });
+        continue;
+      }
+    }
+    return summary(view);
   }
 }
 
@@ -217,6 +268,7 @@ if (command === "dev") {
     print(e);
   });
   await follow(core, id, agent.name);
+  process.exit(0);
 } else if (command === "resume") {
   const agent = await loadAgent(args[0]);
   const id = args[1] ?? fail("Name the case to resume");
@@ -231,6 +283,7 @@ if (command === "dev") {
   });
   await core.resume(id);
   await follow(core, id, agent.name);
+  process.exit(0);
 } else if (command === "show") {
   const id = args[0] ?? fail("Name the case");
   caseId = id;

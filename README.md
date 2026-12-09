@@ -68,6 +68,10 @@ Fields: `group`, `list`, `text`, `number`, `boolean`, `date`, `file`, `formatted
 
 - **`approval`** on a tool is `anyone()`, `manager()` or `group("name")`, or a function of the call's input and the answers that returns one or nothing. The call waits, with its exact arguments, until someone allowed approves or refuses it (`core.answerApproval`); a refused call doesn't run and the agent is told who refused. Waiting survives restarts. In `preprocess dev` the terminal asks.
 
+- **`completion`** decides how a case finishes, from its answers: `automatic()`, or `signOff(anyone() | manager() | group("name"))`. Without one, anyone who works the case signs off. A sign-off names the answers version the person looked at and is refused if the answers changed since.
+- **`turnLimit`** is `{ turns: 50 }` by default. Add `continue: { adds: 20 }` to let a person extend a run that reaches it; without that, the case fails at the limit.
+- A host can `stop` a run, `message` the agent (which picks a stopped or waiting case up again), `continue` past the turn limit, `answerApproval` and `signOff`. `preprocess dev` asks for each in the terminal.
+
 People and groups come from a people plug. The default reads `preprocess.config.ts` next to the agent (or in the current folder); without one, everyone may do everything:
 
 ```ts
@@ -88,7 +92,8 @@ import { localPlugs } from "@preprocess/core/node";
 const core = createCore({ agents: [invoiceCheck], plugs: localPlugs() });
 const { id } = await core.startCase({ agent: "invoice-check", metadata: { customerId: "42" }, files, by: { id: "chip" } });
 core.events(id, (event) => console.log(event));
-const result = await core.settled(id);
+const view = await core.settled(id);   // finished, failed, or waiting for a person: an approval, a sign-off, a continue or a message
+if (view.waiting?.reason === "signoff") await core.signOff(id, { by: { id: "chip" }, answersVersion: view.answersVersion });
 ```
 
 `by` names the person acting. The core never signs anyone in; your host does, and passes the person on.

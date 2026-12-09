@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createCore, defineAgent, schema, tool } from "../src/index.ts";
+import { automatic, createCore, defineAgent, schema, tool } from "../src/index.ts";
 import { call, say, setup, writeAnswers } from "./helpers.ts";
 
 const CUSTOMERS = [
@@ -13,6 +13,7 @@ function agent(searches: unknown[]) {
     name: "lookups",
     model: "faux/m",
     instructions: "Work.",
+    completion: () => automatic(),
     answers: schema.group({
       region: schema.choice(["north", "south"]),
       customer: schema.text({

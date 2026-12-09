@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { configPeople, createCore, defineAgent, group, manager, schema, tool } from "../src/index.ts";
+import { automatic, configPeople, createCore, defineAgent, group, manager, schema, tool } from "../src/index.ts";
 import { call, say, setup, writeAnswers } from "./helpers.ts";
 
 function agent(credits: number[]) {
@@ -7,6 +7,7 @@ function agent(credits: number[]) {
     name: "credits",
     model: "faux/m",
     instructions: "Work.",
+    completion: () => automatic(),
     answers: schema.group({ result: schema.text() }),
     tools: {
       issueCredit: tool({
