@@ -1,0 +1,309 @@
+/**
+ * Local defaults for running the core on one machine with Node. Everything here is a plug; a host can replace any of it.
+ */
+import { mkdir, readdir, readFile, realpath, rm, writeFile, chmod } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { Context } from "@earendil-works/chord/context";
+import { createModels, type MutableModels } from "@earendil-works/pi-ai/models";
+import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
+import { googleProvider } from "@earendil-works/pi-ai/providers/google";
+import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { ExecutionError, FileError, err, ok, type ExecutionEnv, type ShellExecOptions } from "@earendil-works/pi-durable/env";
+import { SANDBOX_SIZES, type Network } from "../agent.ts";
+import type { FilesPlug, Plugs, Sandbox, SandboxPlug, SandboxSpec, SecretsPlug, StoragePlug } from "../plugs.ts";
+
+/** One SQLite file per case under `dir`. */
+export function sqliteStorage(dir: string): StoragePlug {
+  return {
+    async open(caseId) {
+      await mkdir(dir, { recursive: true });
+      return openNodeSqliteStorage(join(dir, `${safe(caseId)}.sqlite`));
+    },
+    async list() {
+      if (!existsSync(dir)) return [];
+      return (await readdir(dir)).filter((n) => n.endsWith(".sqlite")).map((n) => n.slice(0, -".sqlite".length)).sort().reverse();
+    },
+  };
+}
+
+/** Case files in a folder per case under `dir`. */
+export function localFiles(dir: string): FilesPlug {
+  const at = (caseId: string, path: string) => {
+    const full = resolve(dir, safe(caseId), path);
+    if (!full.startsWith(resolve(dir, safe(caseId)) + sep)) throw new Error(`Bad file path "${path}"`);
+    return full;
+  };
+  return {
+    async put(caseId, path, data) {
+      const full = at(caseId, path);
+      await mkdir(dirname(full), { recursive: true });
+      await writeFile(full, data);
+    },
+    async get(caseId, path) {
+      const full = at(caseId, path);
+      return existsSync(full) ? new Uint8Array(await readFile(full)) : undefined;
+    },
+    async list(caseId) {
+      const root = resolve(dir, safe(caseId));
+      if (!existsSync(root)) return [];
+      const out: string[] = [];
+      const walk = async (d: string) => {
+        for (const e of await readdir(d, { withFileTypes: true })) {
+          if (e.isDirectory()) await walk(join(d, e.name));
+          else out.push(relative(root, join(d, e.name)).split(sep).join("/"));
+        }
+      };
+      await walk(root);
+      return out.sort();
+    },
+  };
+}
+
+/** Secrets from environment variables, by the name the agent's code uses. */
+export function envSecrets(env: Record<string, string | undefined> = process.env): SecretsPlug {
+  return { get: async (_agent, name) => env[name] };
+}
+
+/** pi-ai with the providers whose keys are set: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY. */
+export function envModels(): MutableModels {
+  const models = createModels();
+  models.setProvider(anthropicProvider());
+  models.setProvider(openaiProvider());
+  models.setProvider(googleProvider());
+  models.setProvider(openrouterProvider());
+  return models;
+}
+
+/** Hosts allowed when an agent's network is "default". */
+export const SANITY_HOSTS: readonly string[] = [
+  "pypi.org",
+  "files.pythonhosted.org",
+  "registry.npmjs.org",
+  "github.com",
+  "*.github.com",
+  "*.githubusercontent.com",
+];
+
+/**
+ * Runs tools directly on this machine, in a folder per case, without isolation.
+ * The network setting is not enforced.
+ */
+export function bareSandbox(dir: string): SandboxPlug {
+  return {
+    name: "bare",
+    async open(spec) {
+      const root = await prepareRoot(dir, spec);
+      const env = guardedEnv(root, new NodeExecutionEnv({ cwd: root }), undefined);
+      return folderSandbox(root, env, async () => {});
+    },
+  };
+}
+
+/**
+ * Gondolin micro-VMs (https://github.com/earendil-works/gondolin). The case folder is mounted into the VM at the same
+ * path; `input/` and `case/` are mounted read-only. File tools work on the folder from the host, behind a check that
+ * keeps every path inside it; commands run in the VM. The network setting is enforced by Gondolin's host-side
+ * HTTP policy.
+ */
+export function gondolinSandbox(dir: string): SandboxPlug {
+  return {
+    name: "gondolin",
+    async open(spec) {
+      const root = await prepareRoot(dir, spec);
+      const { VM, RealFSProvider, ReadonlyProvider, createHttpHooks } = await import("@earendil-works/gondolin");
+      const { httpHooks } = createHttpHooks(networkPolicy(spec.network));
+      const size = SANDBOX_SIZES[spec.size];
+      let vm: InstanceType<typeof VM> | undefined;
+      let starting: Promise<InstanceType<typeof VM>> | undefined;
+      const start = () =>
+        (starting ??= VM.create({
+          httpHooks,
+          cpus: size.cpus,
+          memory: `${size.memoryGb}G`,
+          vfs: {
+            mounts: {
+              [root]: new RealFSProvider(root),
+              [join(root, "input")]: new ReadonlyProvider(new RealFSProvider(join(root, "input"))),
+              [join(root, "case")]: new ReadonlyProvider(new RealFSProvider(join(root, "case"))),
+            },
+          },
+        } as never).then((v: InstanceType<typeof VM>) => (vm = v)));
+      const exec: ExecutionEnv["exec"] = async (command, options, context) => {
+        const machine = await start();
+        return runInVm(machine as never, root, command, options, context) as ReturnType<ExecutionEnv["exec"]>;
+      };
+      const env = guardedEnv(root, new NodeExecutionEnv({ cwd: root }), exec);
+      return folderSandbox(root, env, async () => {
+        const v = vm ?? (starting ? await starting.catch(() => undefined) : undefined);
+        vm = undefined;
+        starting = undefined;
+        await v?.close();
+      });
+    },
+  };
+}
+
+/** The local defaults: everything under `dir` (by default `.preprocess` in the current folder). */
+export function localPlugs(options: { dir?: string; sandbox?: "gondolin" | "bare"; models?: MutableModels } = {}): Plugs {
+  const dir = resolve(options.dir ?? ".preprocess");
+  return {
+    storage: sqliteStorage(join(dir, "cases")),
+    files: localFiles(join(dir, "files")),
+    secrets: envSecrets(),
+    sandbox: (options.sandbox ?? "gondolin") === "gondolin" ? gondolinSandbox(join(dir, "sandboxes")) : bareSandbox(join(dir, "sandboxes")),
+    models: options.models ?? envModels(),
+  };
+}
+
+// -------------------------------------------------------------------------------------------------
+
+function safe(id: string): string {
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error(`Bad case id "${id}"`);
+  return id;
+}
+
+function networkPolicy(network: Network): { allowedHosts?: string[] } {
+  if (network === "open") return {};
+  if (network === "closed") return { allowedHosts: [] };
+  if (network === "default") return { allowedHosts: [...SANITY_HOSTS] };
+  return { allowedHosts: [...network.allow] };
+}
+
+async function prepareRoot(dir: string, spec: SandboxSpec): Promise<string> {
+  const root = join(resolve(dir), safe(spec.caseId));
+  await mkdir(join(root, "input"), { recursive: true });
+  await mkdir(join(root, "case"), { recursive: true });
+  await mkdir(join(root, "output"), { recursive: true });
+  for (const f of spec.input) {
+    const p = join(root, "input", f.name);
+    if (!existsSync(p)) {
+      await writeFile(p, f.data);
+      await chmod(p, 0o444);
+    }
+  }
+  return await realpath(root);
+}
+
+function folderSandbox(root: string, env: ExecutionEnv, stop: () => Promise<void>): Sandbox {
+  return {
+    root,
+    env,
+    async writeCaseFile(name, content) {
+      if (!/^[^/\\]+$/.test(name)) throw new Error(`Bad case file name "${name}"`);
+      const p = join(root, "case", name);
+      if (existsSync(p)) await chmod(p, 0o644);
+      await writeFile(p, content);
+      await chmod(p, 0o444);
+    },
+    sleep: stop,
+    async destroy() {
+      await stop();
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+const READ_ONLY = ["input", "case"];
+const WRITES = new Set(["writeFile", "appendFile", "truncateFile", "createDir", "remove"]);
+const PATH_FIRST = new Set([
+  "absolutePath", "readTextFile", "openTextLineReader", "readTextLines", "readBinaryFile", "openBinaryReader",
+  "writeFile", "appendFile", "truncateFile", "flushFile", "flushDir", "fileInfo", "listDir", "listFiles",
+  "openDirReader", "canonicalPath", "exists", "createDir", "remove",
+]);
+
+/**
+ * pi-durable's Node environment, kept inside the case folder: every path must resolve, symlinks included, to a place
+ * inside `root`, and nothing under `input/` or `case/` may be written. Commands go to `exec` when given.
+ */
+function guardedEnv(root: string, inner: NodeExecutionEnv, exec: ExecutionEnv["exec"] | undefined): ExecutionEnv {
+  const check = async (path: string, write: boolean): Promise<string> => {
+    const full = isAbsolute(path) ? resolve(path) : resolve(root, path);
+    let probe = full;
+    while (!existsSync(probe) && probe !== dirname(probe)) probe = dirname(probe);
+    const real = await realpath(probe).catch(() => probe);
+    const rest = relative(probe, full);
+    const target = rest ? join(real, rest) : real;
+    if (target !== root && !target.startsWith(root + sep)) throw new FileError("permission_denied", `${path} is outside the case folder`);
+    const rel = relative(root, target).split(sep);
+    if (write && READ_ONLY.includes(rel[0] ?? "")) throw new FileError("permission_denied", `${rel[0]}/ is read-only`);
+    return target;
+  };
+  const wrap = (name: string) => async (...args: unknown[]) => {
+    try {
+      args[0] = await check(String(args[0]), WRITES.has(name));
+    } catch (error) {
+      return err(error instanceof FileError ? error : new FileError("permission_denied", String(error)));
+    }
+    return (inner as unknown as Record<string, (...a: unknown[]) => unknown>)[name]!(...args);
+  };
+  const env: Record<string, unknown> = {
+    get cwd() {
+      return root;
+    },
+    joinPath: (parts: string[], context: Context) => inner.joinPath(parts, context),
+    async renameFile(from: string, to: string, context: Context) {
+      try {
+        return inner.renameFile(await check(from, true), await check(to, true), context);
+      } catch (error) {
+        return err(error instanceof FileError ? error : new FileError("permission_denied", String(error)));
+      }
+    },
+    async watch(targets: { path: string }[], onChange: never, context: Context) {
+      try {
+        const checked = [];
+        for (const t of targets) checked.push({ ...t, path: await check(t.path, false) });
+        return inner.watch(checked as never, onChange, context);
+      } catch (error) {
+        return err(error instanceof FileError ? error : new FileError("permission_denied", String(error)));
+      }
+    },
+    async createTempDir(prefix: string | undefined, context: Context) {
+      await mkdir(join(root, ".tmp"), { recursive: true });
+      const p = join(root, ".tmp", `${prefix ?? "tmp"}${Math.random().toString(36).slice(2, 10)}`);
+      const r = await inner.createDir(p, { recursive: true }, context);
+      return r.ok ? ok(p) : r;
+    },
+    async createTempFile(options: { prefix?: string; suffix?: string } | undefined, context: Context) {
+      await mkdir(join(root, ".tmp"), { recursive: true });
+      const p = join(root, ".tmp", `${options?.prefix ?? "tmp"}${Math.random().toString(36).slice(2, 10)}${options?.suffix ?? ""}`);
+      const r = await inner.writeFile(p, "", context);
+      return r.ok ? ok(p) : r;
+    },
+    exec: exec ?? (((command: string | readonly string[], options: ShellExecOptions | undefined, context: Context) => inner.exec(command, { ...options, cwd: options?.cwd ?? root }, context)) as ExecutionEnv["exec"]),
+    cleanup: (context: Context) => inner.cleanup(context),
+  };
+  for (const name of PATH_FIRST) env[name] = wrap(name);
+  return env as unknown as ExecutionEnv;
+}
+
+async function runInVm(
+  vm: { exec: (cmd: string[], o: Record<string, unknown>) => AsyncIterable<string> & PromiseLike<{ exitCode: number }> & { output(): AsyncIterable<{ stream: "stdout" | "stderr"; text: string }> } },
+  root: string,
+  command: string | readonly string[],
+  options: ShellExecOptions | undefined,
+  context: Context,
+) {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  context.abortSignal?.addEventListener("abort", onAbort, { once: true });
+  let timedOut = false;
+  const timer = options?.timeout ? setTimeout(() => ((timedOut = true), controller.abort()), options.timeout * 1000) : undefined;
+  try {
+    const argv = typeof command === "string" ? ["/bin/bash", "-lc", command] : [...command];
+    const proc = vm.exec(argv, { cwd: options?.cwd ?? root, env: options?.env ?? {}, signal: controller.signal, stdout: "pipe", stderr: "pipe" });
+    for await (const chunk of proc.output()) options?.onOutput?.(chunk.text, context, { stream: chunk.stream });
+    const result = await proc;
+    return ok({ exitCode: result.exitCode });
+  } catch (error) {
+    if (timedOut) return err(new ExecutionError("timeout", "Command timed out"));
+    if (context.abortSignal?.aborted) return err(new ExecutionError("aborted", "Command aborted"));
+    return err(new ExecutionError("spawn_error", String((error as Error)?.message ?? error)));
+  } finally {
+    if (timer) clearTimeout(timer);
+    context.abortSignal?.removeEventListener("abort", onAbort);
+  }
+}

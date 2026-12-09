@@ -1,0 +1,36 @@
+import { describe, expect, it } from "vitest";
+import { createCore, defineAgent, field } from "../src/index.ts";
+import { call, say, setup, writeAnswers } from "./helpers.ts";
+
+const run = process.env.SKIP_GONDOLIN ? describe.skip : describe;
+
+run("the Gondolin sandbox", () => {
+  it("runs commands in a VM with read-only input and the agent's network setting", async () => {
+    const { faux, plugs } = setup("gondolin");
+    const agent = defineAgent({
+      name: "vm",
+      model: "faux/m",
+      instructions: "Work.",
+      answers: { result: field.text(), report: field.file() },
+      sandbox: { network: { allow: ["example.com"] } },
+    });
+    const core = createCore({ agents: [agent], plugs });
+    faux.setResponses([
+      call("bash", { command: "uname -s; cat input/a.txt; echo x > input/b.txt; echo rc=$?" }),
+      call("bash", { command: "curl -s -o /dev/null -w '%{http_code}' https://example.com; echo; curl -s -o /dev/null -w '%{http_code}' https://google.com; echo" }),
+      call("bash", { command: "python3 -c \"print(6*7)\" > output/r.txt" }),
+      writeAnswers({ result: "ok", report: "output/r.txt" }),
+      call("validate", {}),
+      say("Done."),
+    ]);
+    const { id } = await core.startCase({ agent: "vm", files: [{ name: "a.txt", data: new TextEncoder().encode("hello") }], by: { id: "chip" } });
+    const view = await core.settled(id);
+    const bash = view.events.filter((e) => e.type === "tool.result" && e.name === "bash") as { text: string }[];
+    expect(bash[0]!.text).toContain("Linux");
+    expect(bash[0]!.text).toContain("hello");
+    expect(bash[0]!.text).toMatch(/Read-only file system/);
+    expect(bash[1]!.text).toMatch(/200\s+403/);
+    expect(view.status).toBe("finished");
+    expect(new TextDecoder().decode(await plugs.files.get(id, "output/r.txt"))).toBe("42\n");
+  }, 180_000);
+});

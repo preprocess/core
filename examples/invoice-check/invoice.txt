@@ -1,0 +1,7 @@
+INVOICE 2026-118
+Bill to: Acme Ltd (customer 42)
+
+  Widgets        100 x 12.00     1,200.00
+  Discount (5%)                    -60.00
+  -----------------------------------------
+  Total due                      1,140.00
