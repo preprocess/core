@@ -12,8 +12,8 @@ const HELP = `preprocess: run agents on your machine
       Start a case and follow it to the end.
   preprocess resume <agent.ts> <case-id> [--as <person>]
       Pick up a case whose process stopped.
-  preprocess show <case-id>
-      Print a case's record.
+  preprocess show <case-id> [--full]
+      Print a case's record. --full prints everything the agent saw: prompts, messages, tool calls and full results.
 
 Options:
   --sandbox gondolin|bare   gondolin (default) runs tools in a micro-VM; bare runs them on this machine, unisolated
@@ -29,6 +29,7 @@ const { values, positionals } = parseArgs({
     sandbox: { type: "string" },
     dir: { type: "string" },
     help: { type: "boolean", short: "h" },
+    full: { type: "boolean" },
   },
 });
 
@@ -102,6 +103,42 @@ function print(event: CaseEvent): void {
   }
 }
 
+function printFull(entry: { id: unknown; kind: string; model?: readonly unknown[]; data?: unknown }): void {
+  const rule = (title: string) => console.log(`\n──── #${entry.id} ${title} ${"─".repeat(Math.max(0, 60 - title.length))}`);
+  const m = entry.model?.[0] as Record<string, any> | undefined;
+  if (entry.kind === "preprocess.event") {
+    rule(`event: ${(entry.data as { type: string }).type}`);
+    return console.log(JSON.stringify(entry.data, null, 2));
+  }
+  if (entry.kind === "pi.system" && m) {
+    rule("system prompt");
+    for (const [key, text] of Object.entries(m.sections ?? {})) console.log(`[${key}]\n${text}`);
+    for (const t of m.toolsAdded ?? []) console.log(`\n[tool ${t.name}] ${t.description}\nparameters: ${JSON.stringify(t.parameters)}`);
+    for (const t of m.toolsRemoved ?? []) console.log(`[tool removed] ${typeof t === "string" ? t : t.name}`);
+    return;
+  }
+  if (entry.kind === "pi.user" && m) {
+    rule("user");
+    return console.log(typeof m.content === "string" ? m.content : JSON.stringify(m.content, null, 2));
+  }
+  if (entry.kind === "pi.assistant" && m) {
+    rule(`assistant (${m.model ?? ""}${m.usage ? `, ${m.usage.input ?? 0} in / ${m.usage.output ?? 0} out` : ""})`);
+    for (const c of m.content ?? []) {
+      if (c.type === "text") console.log(c.text);
+      if (c.type === "thinking") console.log(`(thinking) ${c.thinking}`);
+      if (c.type === "toolCall") console.log(`→ ${c.name} ${JSON.stringify(c.arguments, null, 2)}`);
+    }
+    return;
+  }
+  if (entry.kind === "pi.tool-result" && m) {
+    rule(`tool result: ${m.toolName}${m.isError ? " (error)" : ""}`);
+    for (const c of m.content ?? []) console.log(c.type === "text" ? c.text : `[${c.type}]`);
+    return;
+  }
+  rule(entry.kind);
+  console.log(JSON.stringify(entry.model ?? entry.data ?? null, null, 2));
+}
+
 function summary(view: CaseView): void {
   console.log("");
   console.log(`Case ${view.id}: ${view.status}${view.waiting ? ` (${view.waiting.reason})` : ""}`);
@@ -109,7 +146,8 @@ function summary(view: CaseView): void {
     console.log(`Answers (version ${view.answersVersion}):`);
     for (const [k, v] of Object.entries(view.answers)) console.log(`  ${k}: ${short(v, 300)}`);
   }
-  if (view.outputs.length > 0) console.log(`Files: ${view.outputs.join(", ")} (in ${resolve(values.dir ?? ".preprocess", "files", view.id)})`);
+  if (view.outputs.length > 0) console.log(`Files: ${view.outputs.join(", ")}`);
+  console.log(`Case folder: ${resolve(values.dir ?? ".preprocess", "files", view.id)}`);
   console.log(`Record: ${resolve(values.dir ?? ".preprocess", "cases", `${view.id}.sqlite`)}`);
 }
 
@@ -169,9 +207,9 @@ if (command === "dev") {
   const id = args[0] ?? fail("Name the case");
   caseId = id;
   const core = createCore({ agents: [], plugs });
-  const view = await core.getCase(id);
-  for (const e of view.events) print(e);
-  summary(view);
+  if (values.full) for (const entry of await core.entries(id)) printFull(entry);
+  else for (const e of (await core.getCase(id)).events) print(e);
+  summary(await core.getCase(id));
 } else {
   fail(`Unknown command "${command}"\n\n${HELP}`);
 }

@@ -188,6 +188,11 @@ export class Core {
   }
 
   async getCase(id: string): Promise<CaseView> {
+    return buildView(id, await this.entries(id));
+  }
+
+  /** The case's whole record: pi-durable's transcript (prompts, messages, tool calls and results) and the core's events, in order. */
+  async entries(id: string): Promise<EntryRecord[]> {
     const live = this.open.get(id);
     let harness = live?.harness;
     let conversation = live?.conversation;
@@ -197,7 +202,7 @@ export class Core {
       conversation = await harness.root(ctx);
     }
     try {
-      return buildView(id, await allEntries(conversation!));
+      return await allEntries(conversation!);
     } finally {
       if (!live) await harness.close(ctx);
     }
@@ -527,6 +532,18 @@ export class Core {
   private async finish(live: LiveCase, answers: Record<string, unknown>): Promise<void> {
     const sandbox = live.sandbox!;
     const outputs: string[] = [];
+    const walkKeep = async (rel: string): Promise<void> => {
+      const listed = await sandbox.env.listDir(join(sandbox.root, rel), ctx);
+      if (!listed.ok) return;
+      for (const info of listed.value) {
+        const child = `${rel}/${info.name}`;
+        if (info.kind === "directory") await walkKeep(child);
+        else if (info.kind === "file") {
+          const data = await sandbox.env.readBinaryFile(join(sandbox.root, child), ctx);
+          if (data.ok) await this.plugs.files.put(live.id, child, data.value);
+        }
+      }
+    };
     const walk = async (rel: string): Promise<void> => {
       const listed = await sandbox.env.listDir(join(sandbox.root, rel), ctx);
       if (!listed.ok) return;
@@ -543,6 +560,9 @@ export class Core {
       }
     };
     await walk("output");
+    for (const kept of ["case", "results"]) await walkKeep(kept);
+    const answersFile = await sandbox.env.readBinaryFile(join(sandbox.root, ANSWERS_FILE), ctx);
+    if (answersFile.ok) await this.plugs.files.put(live.id, ANSWERS_FILE, answersFile.value);
     await this.record(live, { type: "case.finished", answers: answers as Record<string, Json>, outputs });
     await this.release(live);
   }
