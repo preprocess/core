@@ -113,6 +113,8 @@ function print(event: CaseEvent): void {
       return console.log(`⏸ sign-off needed: ${describeApprover(event.approver)}, on answers version ${event.version}`);
     case "signoff":
       return console.log(`    signed off by ${event.by.id} (version ${event.version})`);
+    case "person.called":
+      return console.log(`▸ calls ${short(event.to, 60)}: ${short(event.message, 200)}`);
     case "person.message":
       return console.log(`▸ ${event.by.id}: ${short(event.text, 200)}`);
     case "case.continued":

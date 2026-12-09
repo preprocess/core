@@ -29,6 +29,12 @@ export function tool<I extends Fields, O>(definition: ToolDefinition<I, O>): Too
   return definition;
 }
 
+/** An Agent Skill: its folder's files by path, SKILL.md included. `@preprocess/core/node` reads one from disk with `skill()`. */
+export interface Skill {
+  readonly name: string;
+  readonly files: Readonly<Record<string, string>>;
+}
+
 /** How a case finishes: on its own, or once someone the approver names signs off. */
 export type Completion = { readonly kind: "automatic" } | { readonly kind: "signoff"; readonly approver: Approver };
 export const automatic = (): Completion => ({ kind: "automatic" });
@@ -72,6 +78,8 @@ export interface AgentDefinition<A extends AnswersOf<M> = AnswersOf<any>, M exte
   readonly sandbox?: { readonly size?: SandboxSize; readonly network?: Network };
   readonly secrets?: readonly string[];
   readonly compaction?: CompactionSettings;
+  /** Agent Skills (folders with a SKILL.md), placed read-only under skills/ in the sandbox. */
+  readonly skills?: readonly Skill[];
   /** The agent's own pi-durable extensions. */
   readonly extensions?: readonly Extension[];
 }
@@ -90,7 +98,7 @@ export function defineAgent<A extends AnswersOf<M> = typeof DEFAULT_ANSWERS, M e
   return definition;
 }
 
-export const RESERVED_TOOLS = new Set(["read", "write", "edit", "bash", "validate", "lookup"]);
+export const RESERVED_TOOLS = new Set(["read", "write", "edit", "bash", "validate", "lookup", "call", "codemode"]);
 
 /** The agent with defaults filled in. */
 export function normalize(definition: AgentDefinition<any, any>): Agent {

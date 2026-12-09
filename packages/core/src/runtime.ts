@@ -16,10 +16,11 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { CodingTools, createBashTool, createEditTool, createWriteTool } from "@earendil-works/pi-durable/tools";
+import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { bool, obj, str } from "@earendil-works/pi-schema";
 import { normalize, type Agent, type AgentDefinition, type Approver, type ToolContext } from "./agent.ts";
 import { EventEntry, type CaseEvent, type Json, type RecordedEvent, type WaitReason } from "./events.ts";
-import { ALWAYS_CONTINUE, type CaseFile, type Person, type Plugs, type Sandbox } from "./plugs.ts";
+import { ALWAYS_CONTINUE, type CaseFile, type Person, type Plugs, type Recipient, type Sandbox } from "./plugs.ts";
 import { declarations, fieldsOf, jsonSchema, nodeAt, patternOf, schema, type Node } from "./schema.ts";
 import { getAt, label, Validator, type Pass, type Status } from "./validation.ts";
 import { fingerprint } from "./version.ts";
@@ -120,7 +121,7 @@ export class Core {
     const allowed = await (this.plugs.mayContinue ?? ALWAYS_CONTINUE).check(id, agent.name);
     const storage = await this.plugs.storage.open(id);
     const sandbox = allowed.ok ? await this.openSandbox(id, agent, request.files ?? []) : undefined;
-    if (sandbox) await this.prepareFolder(sandbox, root, metadata, true);
+    if (sandbox) await this.prepareFolder(sandbox, root, metadata, true, agent);
 
     const started: RecordedEvent = {
       type: "case.started",
@@ -256,7 +257,7 @@ export class Core {
     const files: CaseFile[] = [];
     for (const name of started.files) files.push({ name, data: (await this.plugs.files.get(id, `input/${name}`)) ?? new Uint8Array() });
     const sandbox = allowed.ok ? await this.openSandbox(id, agent, files) : undefined;
-    if (sandbox) await this.prepareFolder(sandbox, root, started.metadata, false);
+    if (sandbox) await this.prepareFolder(sandbox, root, started.metadata, false, agent);
     const live = await this.openCase(id, agent, root, started.metadata, storage, sandbox, undefined);
     if (!allowed.ok) {
       await this.record(live, { type: "case.waiting", reason: "not_allowed", detail: allowed.reason });
@@ -364,7 +365,10 @@ export class Core {
     return this.plugs.sandbox.open({ caseId: id, size: agent.sandbox?.size ?? "small", network: agent.sandbox?.network ?? "default", input: files });
   }
 
-  private async prepareFolder(sandbox: Sandbox, root: Node, metadata: Record<string, unknown>, fresh: boolean): Promise<void> {
+  private async prepareFolder(sandbox: Sandbox, root: Node, metadata: Record<string, unknown>, fresh: boolean, agent?: Agent): Promise<void> {
+    for (const skill of agent?.skills ?? []) {
+      for (const [path, content] of Object.entries(skill.files)) await sandbox.writeProtected(`skills/${skill.name}/${path}`, content);
+    }
     await sandbox.writeProtected("case/answers.d.ts", declarations(root));
     await sandbox.writeProtected("case/metadata.json", JSON.stringify(metadata, null, 2) + "\n");
     if (fresh) {
@@ -417,6 +421,7 @@ export class Core {
     const registry = createRegistry();
     registry.install(CodingTools);
     registry.install(this.caseExtension(live, secret));
+    if (this.plugs.codemode) registry.install(createCodemodeExtension({ sandbox: this.plugs.codemode, models: false }));
     for (const ext of agent.extensions ?? []) registry.install(ext);
     const harness = await Harness.open(storage, { models: this.plugs.models, registry, env: () => sandbox?.env }, ctx);
     const [provider, ...rest] = agent.model.split("/");
@@ -523,6 +528,9 @@ export class Core {
           parameters: jsonSchema(schema.group(def.input)) as never,
           // Safe to replay so a call waiting for approval survives a restart; the run itself is guarded below.
           replay: "safe",
+          // A call that can need approval is made by the model directly, never from a script.
+          ...(def.approval ? { callers: ["model" as const] } : {}),
+          structuredOutputSchema: {},
           execute: async (args: unknown, api, context) => {
             const approver =
               typeof def.approval === "function"
@@ -550,7 +558,7 @@ export class Core {
             const value = JSON.parse(JSON.stringify(result ?? null)) as Json;
             live.produced.set(name, [...(live.produced.get(name) ?? []), value]);
             await this.record(live, { type: "tool.produced", tool: name, value }, commitOf(api));
-            return { output: [{ type: "text" as const, text: typeof result === "string" ? result : JSON.stringify(result ?? null, null, 2) }] };
+            return { output: [{ type: "text" as const, text: typeof result === "string" ? result : JSON.stringify(result ?? null, null, 2) }], structuredOutput: value };
           },
         }),
       );
@@ -612,6 +620,29 @@ export class Core {
       );
     }
 
+    tools.push(
+      defineTool({
+        name: "call",
+        description:
+          'Call a person or group for help; they are notified and can answer with a message. `to` is "manager", "anyone" (anyone who works the case), "group:<name>", "starter" (who started the case), or "person:<id>" for someone who wrote in the case.',
+        parameters: { type: "object", properties: { to: { type: "string" }, message: { type: "string" } }, required: ["to", "message"], additionalProperties: false } as never,
+        execute: async (args: unknown, api) => {
+          const { to, message } = args as { to: string; message: string };
+          const view = buildView(live.id, await allEntries(live.conversation));
+          const started = view.events.find((e) => e.type === "case.started") as Extract<CaseEvent, { type: "case.started" }>;
+          const writers = new Set(view.events.filter((e) => e.type === "person.message").map((e) => (e as Extract<CaseEvent, { type: "person.message" }>).by.id));
+          let recipient: Recipient;
+          if (to === "manager" || to === "anyone") recipient = { kind: to };
+          else if (to === "starter") recipient = { kind: "person", id: started.by.id };
+          else if (to.startsWith("group:") && to.length > 6) recipient = { kind: "group", name: to.slice(6) };
+          else if (to.startsWith("person:") && (writers.has(to.slice(7)) || to.slice(7) === started.by.id)) recipient = { kind: "person", id: to.slice(7) };
+          else throw new Error(`Can't call "${to}". Call "manager", "anyone", "group:<name>", "starter", or "person:<id>" for someone who wrote in the case.`);
+          await this.record(live, { type: "person.called", to: recipient as Json, message }, commitOf(api));
+          await this.plugs.notify?.notify({ caseId: live.id, agent: live.agent.name, to: recipient, message });
+          return { output: [{ type: "text" as const, text: `Called ${describeRecipient(recipient)}. They've been notified; a reply comes as a message.` }] };
+        },
+      }),
+    );
     tools.push(
       defineTool({
         name: "validate",
@@ -822,11 +853,22 @@ function instructions(agent: Agent, root: Node): string {
     `- ${ANSWERS_FILE} is where you write the answers, as JSON matching case/answers.d.ts.`,
     "- output/ is for files you make. A file field holds a path such as output/report.pdf.",
     ...(hasLookups ? ["- results/ holds the results of the lookup tool."] : []),
-    "input/, case/ and results/ are read-only.",
+    ...((agent.skills ?? []).length > 0
+      ? ["- skills/ holds skills: instructions and files for particular kinds of work. Read a skill's SKILL.md when the task calls for it:", ...(agent.skills ?? []).map((k) => `  - skills/${k.name}/SKILL.md: ${skillDescription(k)}`)]
+      : []),
+    "input/, case/, results/ and skills/ are read-only.",
+    "If you're stuck, call a person or group with the call tool rather than guessing.",
     `Fill in fields as you're sure of them. Every write to ${ANSWERS_FILE} is checked and you're told about new problems; fix a field's problems before building on it. When everything is filled in and there are no problems, say you're done in one short message.`,
     "",
     agent.instructions,
   ].join("\n");
+}
+
+function skillDescription(skill: { name: string; files: Readonly<Record<string, string>> }): string {
+  const md = skill.files["SKILL.md"] ?? "";
+  const m = /^---\n([\s\S]*?)\n---/.exec(md);
+  const d = m ? /^description:\s*(.+)$/m.exec(m[1]!) : null;
+  return d ? d[1]!.trim().replace(/^["']|["']$/g, "") : skill.name;
 }
 
 function kickoff(metadata: Record<string, unknown>, files: readonly CaseFile[]): string {
@@ -896,6 +938,10 @@ function buildView(id: string, entries: EntryRecord[]): CaseView {
     waiting = { reason: "approval", detail: approvals.map((a) => `${a.tool} needs ${describeApprover(a.approver)}`).join("; ") };
   }
   return { id, agent: started.agent, status, ...(waiting ? { waiting } : {}), ...(failure ? { failure } : {}), answers, answersVersion, problems, outputs, approvals, events };
+}
+
+function describeRecipient(r: Recipient): string {
+  return r.kind === "person" ? r.id : r.kind === "group" ? `group ${r.name}` : r.kind === "manager" ? "the Managers" : "everyone who works the case";
 }
 
 function personJson(p: Person): { id: string; name?: string } {
