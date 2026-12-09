@@ -27,11 +27,11 @@ export function tool<I extends Fields, O>(definition: ToolDefinition<I, O>): Too
   return definition;
 }
 
-/** How a case finishes. Slice 1 has `automatic()` only; sign-off comes with slice 3. */
+/** How a case finishes. Only `automatic()` exists. */
 export type Completion = { readonly kind: "automatic" };
 export const automatic = (): Completion => ({ kind: "automatic" });
 
-/** Sandbox sizes, from Decisions: Tiny (1 CPU, 1 GB), Small (2, 2 GB, the default), Medium (4, 4 GB), Large (8, 8 GB). */
+/** CPUs and memory per sandbox size. The default size is small. */
 export type SandboxSize = "tiny" | "small" | "medium" | "large";
 export const SANDBOX_SIZES: Record<SandboxSize, { cpus: number; memoryGb: number }> = {
   tiny: { cpus: 1, memoryGb: 1 },
@@ -40,7 +40,7 @@ export const SANDBOX_SIZES: Record<SandboxSize, { cpus: number; memoryGb: number
   large: { cpus: 8, memoryGb: 8 },
 };
 
-/** "default" is the sanity list of common safe hosts. */
+/** "default" uses the sandbox plug's default host list. */
 export type Network = "default" | "open" | "closed" | { readonly allow: readonly string[] };
 
 export interface CompactionSettings {

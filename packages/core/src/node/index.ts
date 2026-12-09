@@ -78,9 +78,7 @@ export function envModels(): MutableModels {
   return models;
 }
 
-/**
- * The sanity list: hosts most agent work needs. A first proposal, for Chip to settle.
- */
+/** Hosts allowed when an agent's network is "default". */
 export const SANITY_HOSTS: readonly string[] = [
   "pypi.org",
   "files.pythonhosted.org",
@@ -91,7 +89,7 @@ export const SANITY_HOSTS: readonly string[] = [
 ];
 
 /**
- * Run tools straight on this machine, in a folder per case. Not isolated: for a quick try only.
+ * Runs tools directly on this machine, in a folder per case, without isolation.
  * The network setting is not enforced.
  */
 export function bareSandbox(dir: string): SandboxPlug {

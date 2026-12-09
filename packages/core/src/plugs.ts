@@ -3,7 +3,7 @@ import type { Storage } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { Network, SandboxSize } from "./agent.ts";
 
-/** The person acting. The host has already signed them in; the core never does. */
+/** The person acting, as identified by the host. The core does no sign-in. */
 export interface Person {
   readonly id: string;
   readonly name?: string;
@@ -64,7 +64,7 @@ export interface SandboxPlug {
   open(spec: SandboxSpec): Promise<Sandbox>;
 }
 
-/** Whether a case may run now. The platform plugs in credits and limits. */
+/** Whether a case may run now. */
 export interface ContinuePlug {
   check(caseId: string, agent: string): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }>;
 }

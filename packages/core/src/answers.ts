@@ -21,10 +21,7 @@ export function schemaFile(agent: Agent): string {
   return JSON.stringify({ fields: describeFields(agent.answers), jsonSchema: draftSchema(agent.answers) }, null, 2) + "\n";
 }
 
-/**
- * Read the answers file and run the agent's schema and checks on it. The same move for the agent and,
- * later, for a person: a failing check is an answer; checks that crash are a failure of the agent's code.
- */
+/** Reads the answers file and runs the schema and the agent's checks. Returns `crashed` if a check throws. */
 export async function checkAnswers(agent: Agent, metadata: Record<string, unknown>, env: ExecutionEnv, root: string, context: Context): Promise<CheckResult> {
   const path = joinPath(root, ANSWERS_FILE);
   const read = await env.readTextFile(path, context);

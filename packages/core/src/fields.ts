@@ -41,7 +41,7 @@ export function draftSchema(fields: Fields): Schema<Record<string, unknown>> {
   return { type: "object", properties: props, required: Object.keys(props), additionalProperties: false } as unknown as Schema<Record<string, unknown>>;
 }
 
-/** A short description of the fields, for the agent and for people. */
+/** Kind and description of each field. */
 export function describeFields(fields: Fields): Record<string, { kind: FieldKind; description?: string; item?: FieldKind }> {
   const out: Record<string, { kind: FieldKind; description?: string; item?: FieldKind }> = {};
   for (const [name, f] of Object.entries(fields)) {
