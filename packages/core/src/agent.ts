@@ -10,10 +10,18 @@ export interface ToolContext {
   readonly signal: AbortSignal;
 }
 
+/** Who may approve: anyone who can work the agent's cases, a Manager of the agent, or the members of a group. */
+export type Approver = { readonly kind: "anyone" } | { readonly kind: "manager" } | { readonly kind: "group"; readonly name: string };
+export const anyone = (): Approver => ({ kind: "anyone" });
+export const manager = (): Approver => ({ kind: "manager" });
+export const group = (name: string): Approver => ({ kind: "group", name });
+
 export interface ToolDefinition<I extends Fields = Fields, O = unknown> {
   readonly description: string;
   readonly input: I;
   readonly run: (input: Values<I>, ctx: ToolContext) => O | Promise<O>;
+  /** Who must approve a call before it runs. A function decides per call; returning nothing means no approval. */
+  readonly approval?: Approver | ((input: Values<I>, ctx: { answers: any; metadata: Readonly<Record<string, unknown>> }) => Approver | undefined | null);
 }
 
 /** A tool the agent can call. Its code runs in the host, outside the sandbox. */

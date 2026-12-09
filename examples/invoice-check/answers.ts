@@ -17,6 +17,11 @@ export const answers = schema.group(
     expected: schema.number({ description: "What the total should be under the contract" }),
     summary: schema.text({ description: "One or two sentences: is the invoice right, and if not, what's wrong" }),
     report: schema.file({ description: "output/report.md" }),
+    creditNote: schema.text({
+      description: "The id issueCreditNote returned, if a credit note was issued",
+      optional: true,
+      validate: (id, { produced }) => produced("issueCreditNote").some((c: { id: string }) => c.id === id) || "Use the id issueCreditNote returned",
+    }),
   },
   {
     checks: {

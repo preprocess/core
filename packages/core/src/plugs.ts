@@ -69,6 +69,14 @@ export interface ContinuePlug {
   check(caseId: string, agent: string): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }>;
 }
 
+/** Who can do what. The core asks; the host's own people and groups answer. */
+export interface PeoplePlug {
+  /** Whether the person can work this agent's cases (an Operator or above). */
+  canWork(person: Person, agent: string): Promise<boolean>;
+  isManager(person: Person, agent: string): Promise<boolean>;
+  isMember(group: string, person: Person, agent: string): Promise<boolean>;
+}
+
 export interface Plugs {
   readonly storage: StoragePlug;
   readonly files: FilesPlug;
@@ -77,6 +85,33 @@ export interface Plugs {
   /** pi-ai's model catalog with its providers set up. */
   readonly models: Models;
   readonly mayContinue?: ContinuePlug;
+  /** Without it, every person may do everything. */
+  readonly people?: PeoplePlug;
 }
 
 export const ALWAYS_CONTINUE: ContinuePlug = { check: async () => ({ ok: true }) };
+
+/** People and groups declared in code, as in preprocess.config.ts. */
+export interface PeopleConfig {
+  readonly agents?: Record<string, { readonly operators?: readonly string[]; readonly managers?: readonly string[] }>;
+  readonly groups?: Record<string, readonly string[]>;
+}
+
+/** A people plug over a config. Managers can also work cases. */
+export function configPeople(config: PeopleConfig): PeoplePlug {
+  const managers = (agent: string) => config.agents?.[agent]?.managers ?? [];
+  return {
+    canWork: async (p, agent) => (config.agents?.[agent]?.operators ?? []).includes(p.id) || managers(agent).includes(p.id),
+    isManager: async (p, agent) => managers(agent).includes(p.id),
+    isMember: async (g, p) => (config.groups?.[g] ?? []).includes(p.id),
+  };
+}
+
+export interface Config {
+  readonly people?: PeopleConfig;
+}
+
+/** The shape of preprocess.config.ts. */
+export function defineConfig(config: Config): Config {
+  return config;
+}

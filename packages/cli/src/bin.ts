@@ -1,9 +1,11 @@
 #!/usr/bin/env node
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { createCore, type AgentDefinition, type CaseEvent, type CaseView } from "@preprocess/core";
+import { configPeople, createCore, describeApprover, type AgentDefinition, type CaseEvent, type CaseView, type Config } from "@preprocess/core";
 import { localPlugs } from "@preprocess/core/node";
 
 const HELP = `preprocess: run agents on your machine
@@ -42,6 +44,15 @@ if (values.help || !command) {
 const sandbox = (values.sandbox ?? "gondolin") as "gondolin" | "bare";
 if (sandbox !== "gondolin" && sandbox !== "bare") fail(`--sandbox must be gondolin or bare`);
 const plugs = localPlugs({ dir: values.dir, sandbox });
+
+/** preprocess.config.ts next to the agent file, else in the current folder. Without one, everyone may do everything. */
+async function withConfig(agentPath: string | undefined) {
+  const candidates = [agentPath ? join(dirname(resolve(agentPath)), "preprocess.config.ts") : "", resolve("preprocess.config.ts")].filter(Boolean);
+  const found = candidates.find((p) => existsSync(p));
+  if (!found) return plugs;
+  const config = ((await import(pathToFileURL(found).href)).default ?? {}) as Config;
+  return config.people ? { ...plugs, people: configPeople(config.people) } : plugs;
+}
 const person = { id: values.as ?? process.env.USER ?? "me" };
 
 async function loadAgent(path: string | undefined): Promise<AgentDefinition<any, any>> {
@@ -92,6 +103,10 @@ function print(event: CaseEvent): void {
       return console.log(`    lookup ${event.field}: ${event.count} results in ${event.file}`);
     case "tool.produced":
       return;
+    case "approval.requested":
+      return console.log(`⏸ ${event.tool} ${short(event.arguments, 100)} needs ${describeApprover(event.approver)}`);
+    case "approval.answered":
+      return console.log(`    ${event.approve ? "approved" : "refused"} by ${event.by.id}`);
     case "case.nudged":
       return console.log(`▸ not finished yet; the agent is asked once to finish`);
     case "case.waiting":
@@ -153,18 +168,31 @@ function summary(view: CaseView): void {
 
 let caseId = "";
 
-async function follow(core: ReturnType<typeof createCore>, id: string): Promise<void> {
+async function follow(core: ReturnType<typeof createCore>, id: string, agent: string): Promise<void> {
   process.once("SIGINT", async () => {
     console.log(`\nStopping. The case is kept; pick it up with: preprocess resume <agent.ts> ${id}`);
     await core.close();
     process.exit(130);
   });
-  summary(await core.settled(id));
+  for (;;) {
+    const view = await core.settled(id);
+    const pending = view.approvals[0];
+    if (!pending) return summary(view);
+    if (!(await core.mayApprove(person, agent, pending.approver))) {
+      console.log(`  ${person.id} can't answer this; it needs ${describeApprover(pending.approver)}. Resume as someone who can: preprocess resume <agent.ts> ${id} --as <person>`);
+      await core.close();
+      return summary(await core.getCase(id));
+    }
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    const reply = (await rl.question(`  Approve as ${person.id}? [y/n] `)).trim().toLowerCase();
+    rl.close();
+    await core.answerApproval(pending.id, { by: person, approve: reply === "y" || reply === "yes" });
+  }
 }
 
 if (command === "dev") {
   const agent = await loadAgent(args[0]);
-  const core = createCore({ agents: [agent], plugs });
+  const core = createCore({ agents: [agent], plugs: await withConfig(args[0]) });
   const metadata: Record<string, unknown> = {};
   for (const pair of values.meta ?? []) {
     const at = pair.indexOf("=");
@@ -188,12 +216,12 @@ if (command === "dev") {
     last = e.entry;
     print(e);
   });
-  await follow(core, id);
+  await follow(core, id, agent.name);
 } else if (command === "resume") {
   const agent = await loadAgent(args[0]);
   const id = args[1] ?? fail("Name the case to resume");
   caseId = id;
-  const core = createCore({ agents: [agent], plugs });
+  const core = createCore({ agents: [agent], plugs: await withConfig(args[0]) });
   let last = 0;
   for (const e of (await core.getCase(id)).events) last = e.entry;
   core.events(id, (e) => {
@@ -202,7 +230,7 @@ if (command === "dev") {
     print(e);
   });
   await core.resume(id);
-  await follow(core, id);
+  await follow(core, id, agent.name);
 } else if (command === "show") {
   const id = args[0] ?? fail("Name the case");
   caseId = id;

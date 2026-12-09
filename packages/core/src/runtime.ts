@@ -2,6 +2,7 @@ import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context"
 import {
   createRegistry,
   defineExtension,
+  defineSignal,
   defineTool,
   Harness,
   LiveDoc,
@@ -15,7 +16,8 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { CodingTools, createBashTool, createEditTool, createWriteTool } from "@earendil-works/pi-durable/tools";
-import { normalize, type Agent, type AgentDefinition, type ToolContext } from "./agent.ts";
+import { bool, obj, str } from "@earendil-works/pi-schema";
+import { normalize, type Agent, type AgentDefinition, type Approver, type ToolContext } from "./agent.ts";
 import { EventEntry, type CaseEvent, type Json, type RecordedEvent, type WaitReason } from "./events.ts";
 import { ALWAYS_CONTINUE, type CaseFile, type Person, type Plugs, type Sandbox } from "./plugs.ts";
 import { declarations, fieldsOf, jsonSchema, nodeAt, patternOf, schema, type Node } from "./schema.ts";
@@ -23,6 +25,7 @@ import { getAt, label, Validator, type Pass, type Status } from "./validation.ts
 import { fingerprint } from "./version.ts";
 
 const ctx: Context = BACKGROUND_CONTEXT;
+const ApprovalSignal = defineSignal({ name: "preprocess.approval", version: 1, schema: obj({ approve: bool(), by: str() }) });
 const ANSWERS_FILE = "answers.json";
 const DEFAULT_TURN_LIMIT = 50;
 
@@ -50,6 +53,8 @@ export interface CaseView {
   readonly answersVersion: number;
   readonly problems: Record<string, Status>;
   readonly outputs: readonly string[];
+  /** Tool calls waiting for approval. */
+  readonly approvals: readonly { readonly id: string; readonly tool: string; readonly arguments: unknown; readonly approver: Approver }[];
   readonly events: readonly CaseEvent[];
 }
 
@@ -74,6 +79,7 @@ interface LiveCase {
   turns: number;
   stopping: boolean;
   driving?: Promise<void>;
+  pumping?: Promise<void>;
   stopWatch?: () => Promise<unknown>;
 }
 
@@ -96,6 +102,7 @@ export class Core {
   async startCase(request: StartCaseRequest): Promise<{ id: string }> {
     const agent = this.agents.get(request.agent);
     if (!agent) throw new Error(`No agent named "${request.agent}"`);
+    if (this.plugs.people && !(await this.plugs.people.canWork(request.by, agent.name))) throw new Error(`${request.by.id} can't work ${agent.name}'s cases`);
     const metadata = request.metadata ?? {};
     const metaCheck = await new Validator(schema.group(agent.metadata), stubOptions(metadata)).pass(JSON.stringify(metadata), { final: true });
     if (metaCheck.kind !== "checked" || !metaCheck.complete) {
@@ -137,7 +144,7 @@ export class Core {
   async resume(id: string): Promise<CaseView> {
     if (this.open.has(id)) return this.getCase(id);
     const view = await this.getCase(id);
-    if (view.status !== "running") return view;
+    if (view.status !== "running" && view.waiting?.reason !== "approval") return view;
     const agent = this.agents.get(view.agent);
     const started = view.events.find((e) => e.type === "case.started") as Extract<CaseEvent, { type: "case.started" }>;
     const storage = await this.plugs.storage.open(id);
@@ -172,6 +179,42 @@ export class Core {
     return this.getCase(id);
   }
 
+  /** Approves or refuses a tool call that waits for approval. The person must be one the call's approver names. */
+  async answerApproval(approvalId: string, answer: { by: Person; approve: boolean }): Promise<void> {
+    const [caseId, taskId] = approvalId.split("/");
+    if (!caseId || !taskId) throw new Error(`Bad approval id "${approvalId}"`);
+    if (!this.open.has(caseId)) await this.resume(caseId);
+    const live = this.open.get(caseId);
+    const view = await this.getCase(caseId);
+    const pending = view.approvals.find((a) => a.id === approvalId);
+    if (!live || !pending) throw new Error(`No approval ${approvalId} is waiting`);
+    if (!(await this.mayApprove(answer.by, live.agent.name, pending.approver))) {
+      throw new Error(`${answer.by.id} can't answer this approval; it needs ${describeApprover(pending.approver)}`);
+    }
+    let stop = () => {};
+    const answered = new Promise<void>((resolve) => {
+      stop = this.events(caseId, (e) => {
+        if (e.type === "approval.answered" && e.id === approvalId) resolve();
+      });
+    });
+    const result = await live.harness.signal(taskId as never, ApprovalSignal, "decision", { approve: answer.approve, by: answer.by.id }, ctx);
+    if (result !== "delivered" && result !== "duplicate") {
+      stop();
+      throw new Error(`The approval couldn't be delivered: ${result}`);
+    }
+    await answered;
+    stop();
+  }
+
+  /** Whether a person may answer an approval for this approver. */
+  async mayApprove(person: Person, agent: string, approver: Approver): Promise<boolean> {
+    const people = this.plugs.people;
+    if (!people) return true;
+    if (approver.kind === "anyone") return people.canWork(person, agent);
+    if (approver.kind === "manager") return people.isManager(person, agent);
+    return people.isMember(approver.name, person, agent);
+  }
+
   /** Follows a case's events as they are written. Returns a function that stops following. */
   events(id: string, listener: (event: CaseEvent) => void): () => void {
     let set = this.listeners.get(id);
@@ -180,10 +223,19 @@ export class Core {
     return () => set!.delete(listener);
   }
 
-  /** Resolves once the case is no longer running: finished, failed, or waiting for a person. */
+  /** Resolves once the case is no longer running: finished, failed, or waiting for a person (an approval included). */
   async settled(id: string): Promise<CaseView> {
     const live = this.open.get(id);
-    if (live?.driving) await live.driving;
+    if (!live?.driving) return this.getCase(id);
+    let stop = () => {};
+    const approval = new Promise<void>((resolve) => {
+      stop = this.events(id, (e) => {
+        if (e.type === "approval.requested") resolve();
+      });
+    });
+    const view = await this.getCase(id);
+    if (view.approvals.length === 0) await Promise.race([live.driving, approval]);
+    stop();
     return this.getCase(id);
   }
 
@@ -309,11 +361,7 @@ export class Core {
     }
 
     const watch = await conversation.watch(ctx);
-    let pumping = Promise.resolve();
-    watch.start(async () => {
-      pumping = pumping.then(() => this.pump(live)).catch(() => {});
-      await pumping;
-    });
+    watch.start(() => this.pump(live));
     live.stopWatch = () => watch.stop();
     await this.pump(live);
     return live;
@@ -327,8 +375,13 @@ export class Core {
     for (const item of items) map.set(String(node.lookup.key(item as never)), item);
   }
 
-  /** Reads entries written since the last look and tells listeners. */
-  private async pump(live: LiveCase): Promise<void> {
+  /** Reads entries written since the last look and tells listeners, one read at a time. */
+  private pump(live: LiveCase): Promise<void> {
+    live.pumping = (live.pumping ?? Promise.resolve()).then(() => this.pumpOnce(live)).catch(() => {});
+    return live.pumping;
+  }
+
+  private async pumpOnce(live: LiveCase): Promise<void> {
     const page = await live.conversation.entries({ minEntryId: (live.lastEntry + 1) as never, order: "ascending" }, 500, undefined, ctx);
     for (const entry of page.items) {
       live.lastEntry = Math.max(live.lastEntry, Number(entry.id));
@@ -378,7 +431,31 @@ export class Core {
           name,
           description: def.description,
           parameters: jsonSchema(schema.group(def.input)) as never,
+          // Safe to replay so a call waiting for approval survives a restart; the run itself is guarded below.
+          replay: "safe",
           execute: async (args: unknown, api, context) => {
+            const approver =
+              typeof def.approval === "function"
+                ? def.approval(args as never, { answers: live.lastPass ? substitute(live.lastPass.answers, live.lastPass.found) : {}, metadata: live.metadata })
+                : def.approval;
+            if (approver) {
+              const approvalId = `${live.id}/${api.taskId}`;
+              const decision = await api.readSignal(ApprovalSignal, "decision", context);
+              if (decision === undefined) {
+                if (!(await api.memo<boolean>("approval.requested", context))) {
+                  await this.record(live, { type: "approval.requested", id: approvalId, tool: name, arguments: args as Json, approver: approver as Approver & Json }, commitOf(api));
+                  await api.memo("approval.requested", true, context);
+                }
+                return { kind: "sleep" as const, signals: [ApprovalSignal.key("decision")] };
+              }
+              if (decision.kind !== "value") throw new Error("The approval expired");
+              await this.record(live, { type: "approval.answered", id: approvalId, approve: decision.value.approve, by: { id: decision.value.by } }, commitOf(api));
+              if (!decision.value.approve) return { output: [{ type: "text" as const, text: `Refused by ${decision.value.by}. The call didn't run.` }], isError: true };
+            }
+            if (await api.memo<boolean>("run.started", context)) {
+              throw new Error(`${name} was interrupted and may have partially run`);
+            }
+            await api.memo("run.started", true, context);
             const result = await def.run(args as never, toolCtx(context));
             const value = JSON.parse(JSON.stringify(result ?? null)) as Json;
             live.produced.set(name, [...(live.produced.get(name) ?? []), value]);
@@ -698,14 +775,26 @@ function buildView(id: string, entries: EntryRecord[]): CaseView {
   let answersVersion = 0;
   let problems: Record<string, Status> = {};
   let outputs: string[] = [];
+  const pending = new Map<string, CaseView["approvals"][number]>();
   for (const e of events) {
+    if (e.type === "approval.requested") pending.set(e.id, { id: e.id, tool: e.tool, arguments: e.arguments, approver: e.approver });
+    if (e.type === "approval.answered") pending.delete(e.id);
     if (e.type === "case.waiting") (status = "waiting"), (waiting = e.detail ? { reason: e.reason, detail: e.detail } : { reason: e.reason });
     if (e.type === "case.resumed") (status = "running"), (waiting = undefined);
     if (e.type === "case.failed") (status = "failed"), (failure = e.detail ? { reason: e.reason, detail: e.detail } : { reason: e.reason });
     if (e.type === "case.finished") (status = "finished"), (waiting = undefined), (outputs = e.outputs), (answers = e.answers);
     if (e.type === "answers.validated") (answers = e.answers), (answersVersion = e.version), (problems = e.statuses);
   }
-  return { id, agent: started.agent, status, ...(waiting ? { waiting } : {}), ...(failure ? { failure } : {}), answers, answersVersion, problems, outputs, events };
+  const approvals = [...pending.values()];
+  if (status === "running" && approvals.length > 0) {
+    status = "waiting";
+    waiting = { reason: "approval", detail: approvals.map((a) => `${a.tool} needs ${describeApprover(a.approver)}`).join("; ") };
+  }
+  return { id, agent: started.agent, status, ...(waiting ? { waiting } : {}), ...(failure ? { failure } : {}), answers, answersVersion, problems, outputs, approvals, events };
+}
+
+export function describeApprover(a: Approver): string {
+  return a.kind === "anyone" ? "approval from anyone who works the case" : a.kind === "manager" ? "a Manager's approval" : `approval from ${a.name}`;
 }
 
 function newCaseId(): string {
