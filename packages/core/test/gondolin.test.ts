@@ -24,6 +24,7 @@ run("the Gondolin sandbox", () => {
       call("bash", { command: "python3 -c \"print(6*7)\" > output/r.txt" }),
       call("bash", { command: `ln -s ${escapeTarget} output/d` }),
       call("write", { path: "output/d", content: "escaped" }),
+      call("write", { path: "input/a.txt", content: "changed" }),
       writeAnswers({ result: "ok", report: "output/r.txt" }),
       call("validate", {}),
       say("Done."),
@@ -35,9 +36,11 @@ run("the Gondolin sandbox", () => {
     expect(bash[0]!.text).toContain("hello");
     expect(bash[0]!.text).toMatch(/Read-only file system/);
     expect(bash[1]!.text).toMatch(/200\s+403/);
-    const write = view.events.find((e) => e.type === "tool.result" && e.name === "write" && /output\/d|outside/.test(e.text)) as { isError: boolean; text: string };
-    expect(write.isError).toBe(true);
+    // The link resolves inside the VM, so the write lands in the VM's own file system, never on the host.
     expect(existsSync(escapeTarget)).toBe(false);
+    const inputWrite = view.events.find((e) => e.type === "tool.result" && e.name === "write" && /input\//.test(e.text)) as { isError: boolean; text: string };
+    expect(inputWrite.isError).toBe(true);
+    expect(inputWrite.text).toMatch(/read-only/);
     expect(view.status).toBe("finished");
     expect(new TextDecoder().decode(await plugs.files.get(id, "output/r.txt"))).toBe("42\n");
   }, 180_000);

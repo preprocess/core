@@ -16,7 +16,7 @@ pnpm preprocess dev examples/invoice-check/agent.ts --file examples/invoice-chec
 
 Use another model with `PREPROCESS_MODEL`, for example `PREPROCESS_MODEL=openai/gpt-6.2-sol`.
 
-The agent runs in a [Gondolin](https://github.com/earendil-works/gondolin) micro-VM, which needs QEMU: `brew install qemu` on macOS, `apt install qemu-utils qemu-system` on Debian or Ubuntu. Without it a case refuses to start and says so. To run tools straight on your machine instead, unisolated, add `--sandbox bare`.
+The agent runs in a [Gondolin](https://github.com/earendil-works/gondolin) micro-VM (its commands and its file tools alike), which needs QEMU: `brew install qemu` on macOS, `apt install qemu-utils qemu-system` on Debian or Ubuntu. Without it a case refuses to start and says so. To run tools straight on your machine instead, unisolated, add `--sandbox bare`.
 
 Stop with Ctrl-C at any point and pick the case up again with `pnpm preprocess resume examples/invoice-check/agent.ts <case-id>`. Read any case's record with `pnpm preprocess show <case-id>`; add `--full` to see everything the agent saw. A finished case keeps its whole folder under `.preprocess/files/<case-id>`.
 
