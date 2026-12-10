@@ -14,6 +14,10 @@ const HELP = `preprocess: run agents on your machine
       Start a case and follow it to the end.
   preprocess resume <agent.ts> <case-id> [--as <person>]
       Pick up a case: one whose process stopped, or one waiting for an approval, a sign-off, a continue or a message.
+  preprocess list [--agent <name>] [--status <status>] [--waiting-on <person>] [--text <words>] [--meta key=value]...
+      List cases, newest activity first.
+  preprocess reindex
+      Rebuild the case list from every case's record.
   preprocess show <case-id> [--full]
       Print a case's record. --full prints everything the agent saw: prompts, messages, tool calls and full results.
 
@@ -32,6 +36,10 @@ const { values, positionals } = parseArgs({
     dir: { type: "string" },
     help: { type: "boolean", short: "h" },
     full: { type: "boolean" },
+    agent: { type: "string" },
+    status: { type: "string" },
+    "waiting-on": { type: "string" },
+    text: { type: "string" },
   },
 });
 
@@ -286,6 +294,31 @@ if (command === "dev") {
   await core.resume(id);
   await follow(core, id, agent.name);
   process.exit(0);
+} else if (command === "list") {
+  const core = createCore({ agents: [], plugs });
+  const metadata: Record<string, string | number | boolean> = {};
+  for (const pair of values.meta ?? []) {
+    const at = pair.indexOf("=");
+    if (at < 1) fail(`--meta takes key=value, got "${pair}"`);
+    const raw = pair.slice(at + 1);
+    metadata[pair.slice(0, at)] = raw === "true" ? true : raw === "false" ? false : raw !== "" && !Number.isNaN(Number(raw)) ? Number(raw) : raw;
+  }
+  const rows = await core.listCases({
+    ...(values.agent ? { agent: values.agent } : {}),
+    ...(values.status ? { status: values.status } : {}),
+    ...(values["waiting-on"] ? { waitingOn: { id: values["waiting-on"] } } : {}),
+    ...(values.text ? { text: values.text } : {}),
+    ...(Object.keys(metadata).length ? { metadata } : {}),
+  });
+  if (rows.length === 0) console.log("No cases.");
+  for (const r of rows) {
+    const when = new Date(r.updatedAt).toISOString().slice(0, 16).replace("T", " ");
+    console.log(`${r.id}  ${r.agent.padEnd(16)} ${(r.status + (r.waiting ? ` (${r.waiting.reason})` : "")).padEnd(22)} ${when}  by ${r.startedBy}  ${short(r.metadata, 60)}`);
+  }
+} else if (command === "reindex") {
+  const { indexed, skipped } = await createCore({ agents: [], plugs }).reindex();
+  console.log(`Indexed ${indexed} cases.`);
+  for (const s of skipped) console.log(`  skipped ${s.id}: ${s.error}`);
 } else if (command === "show") {
   const id = args[0] ?? fail("Name the case");
   caseId = id;

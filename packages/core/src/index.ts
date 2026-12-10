@@ -6,6 +6,7 @@ export { createCore, Core, describeApprover } from "./runtime.ts";
 export type { CaseStatus, CaseView, CoreOptions, StartCaseRequest } from "./runtime.ts";
 export type { CaseEvent, RecordedEvent, WaitReason } from "./events.ts";
 export type { Status } from "./validation.ts";
+export type { CaseQuery, CaseRow, WaitingOn } from "./index-db.ts";
 export { ALWAYS_CONTINUE, configPeople, defineConfig } from "./plugs.ts";
 export type { CaseFile, Config, ContinuePlug, NotifyPlug, PeopleConfig, PeoplePlug, Recipient, FilesPlug, Person, Plugs, Sandbox, SandboxPlug, SandboxSpec, SecretsPlug, StoragePlug } from "./plugs.ts";
 export { fingerprint } from "./version.ts";
