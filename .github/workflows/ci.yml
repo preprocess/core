@@ -24,7 +24,5 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - run: pnpm test
-        env:
-          IMAGE_DEBUG: "1"
       - name: Main entry bundles for Cloudflare Workers
         run: node scripts/check-workers.mjs
