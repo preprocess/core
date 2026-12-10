@@ -22,14 +22,17 @@ export type RecordedEvent =
   | { type: "person.message"; by: { id: string; name?: string }; text: string }
   | { type: "case.continued"; by: { id: string; name?: string } }
   | { type: "run.stopped"; by: { id: string; name?: string } }
-  | { type: "case.waiting"; reason: WaitReason; detail?: string }
+  | { type: "case.waiting"; reason: WaitReason; detail?: string; until?: number }
+  | { type: "wake.set"; at: number; reason: string }
+  | { type: "case.woken"; reason: string }
+  | { type: "case.poked"; text: string }
   | { type: "case.resumed" }
   | { type: "attempt.replaced"; by: { id: string; name?: string }; next: string }
   | { type: "case.nudged" }
   | { type: "case.finished"; answers: Record<string, Json>; outputs: string[] }
   | { type: "case.failed"; reason: string; detail?: string };
 
-export type WaitReason = "turn_limit" | "unfinished" | "version_changed" | "error" | "not_allowed" | "approval" | "signoff" | "stopped" | "reply" | "provider" | "override";
+export type WaitReason = "turn_limit" | "unfinished" | "version_changed" | "error" | "not_allowed" | "approval" | "signoff" | "stopped" | "reply" | "provider" | "override" | "time";
 
 /** Every event a host sees: the recorded ones, plus turns and tool calls read from the transcript. */
 export type CaseEvent = (

@@ -11,6 +11,8 @@ export interface IndexTables {
     status: string;
     waiting_reason: string | null;
     waiting_detail: string | null;
+    /** When a case waiting on time wakes, in ms. */
+    wake_at: number | null;
     /** JSON: who the case waits on — approvers of pending approvals and sign-off, recipients of open calls. */
     waiting_on: string;
     started_by: string;
@@ -111,6 +113,12 @@ const migrations: Record<string, Migration> = {
       await db.schema.createIndex("team_messages_case").on("team_messages").columns(["case_id", "at"]).execute();
     },
   },
+  "004_wake_at": {
+    async up(db: Kysely<any>) {
+      await db.schema.alterTable("cases").addColumn("wake_at", "bigint").execute();
+      await db.schema.createIndex("cases_wake_at").on("cases").column("wake_at").execute();
+    },
+  },
 };
 
 /** Opens the index on a dialect and brings its tables up to date. */
@@ -131,7 +139,7 @@ export interface CaseRow {
   readonly id: string;
   readonly agent: string;
   readonly status: string;
-  readonly waiting?: { readonly reason: string; readonly detail?: string };
+  readonly waiting?: { readonly reason: string; readonly detail?: string; readonly until?: number };
   readonly waitingOn: readonly WaitingOn[];
   readonly startedBy: string;
   readonly startedAt: number;
@@ -148,6 +156,7 @@ export async function upsertCase(db: Kysely<IndexTables>, row: CaseRow): Promise
     status: row.status,
     waiting_reason: row.waiting?.reason ?? null,
     waiting_detail: row.waiting?.detail ?? null,
+    wake_at: row.waiting?.until ?? null,
     waiting_on: JSON.stringify(row.waitingOn),
     started_by: row.startedBy,
     started_at: row.startedAt,
@@ -248,4 +257,10 @@ export interface TeamMessage {
   readonly text: string;
   readonly mentions: readonly Recipient[];
   readonly at: number;
+}
+
+/** Cases waiting on time whose wake-up is due. */
+export async function dueWakes(db: Kysely<IndexTables>, now: number): Promise<string[]> {
+  const rows = await db.selectFrom("cases").select("id").where("waiting_reason", "=", "time").where("wake_at", "<=", now).execute();
+  return rows.map((r) => r.id);
 }

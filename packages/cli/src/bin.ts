@@ -26,6 +26,8 @@ const HELP = `preprocess: run agents on your machine
       Set answers as a person (values are JSON, else text). The agent can't change them, only ask to override.
   preprocess override accept|decline <agent.ts> <override-id> [--as <person>]
       Answer the agent's request to override a person's answer.
+  preprocess nudge <agent.ts> <case-id> <text>
+      Tell the agent something as an outside system would. Runs a case waiting on time, a reply, a stop, an error or unfinished work.
   preprocess team <case-id> [message...] [--as <person>]
       Read the case's team chat, or post to it. The agent never sees it. Tag with @person, @group:<name>, @manager or @anyone.
   preprocess memories <agent.ts> [--status proposed|approved|refused|removed]
@@ -136,6 +138,12 @@ function print(event: CaseEvent): void {
       return console.log(`▸ case ${caseId} started (${event.agent}, sandbox: ${sandbox}, by ${event.by.id}${event.rerunOf ? `, running ${event.rerunOf} again` : ""})${event.prepared.length ? `\n    prepared case/data/: ${event.prepared.join(", ")}` : ""}${event.memories.length ? `\n    memories: ${event.memories.length}` : ""}`);
     case "attempt.replaced":
       return console.log(`▸ replaced by attempt ${event.next} (${event.by.id})`);
+    case "wake.set":
+      return console.log(`    wake-up set for ${new Date(event.at).toISOString()}: ${short(event.reason, 120)}`);
+    case "case.woken":
+      return console.log(`▸ woken: ${short(event.reason, 160)}`);
+    case "case.poked":
+      return console.log(`▸ outside system: ${short(event.text, 200)}`);
     case "case.resumed":
       return console.log(`▸ case resumed`);
     case "turn": {
@@ -274,6 +282,11 @@ async function follow(core: ReturnType<typeof createCore>, id: string, agent: st
   };
   for (;;) {
     const view = await core.settled(id);
+    if (view.waiting?.reason === "time") {
+      console.log(`  Waiting until ${new Date(view.waiting.until!).toISOString()}. Ctrl-C leaves; preprocess resume picks it up later.`);
+      while ((await core.getCase(id)).waiting?.reason === "time") await new Promise((r) => setTimeout(r, 1000));
+      continue;
+    }
     const override = view.overrides[0];
     if (override) {
       const accept = yes(await ask(`  Accept the override of ${override.path} with ${short(override.value, 80)}? [y/n] `));
@@ -450,6 +463,26 @@ if (command === "dev") {
   }
   console.log(`${action === "accept" ? "Accepted" : "Declined"} ${id}.`);
   await core.close();
+} else if (command === "nudge") {
+  const agent = await loadAgent(args[0]);
+  const id = args[1] ?? fail("Name the case");
+  const text = args.slice(2).join(" ") || fail("Give the text");
+  const core = createCore({ agents: [agent], plugs: await withConfig(args[0]) });
+  caseId = id;
+  let last = 0;
+  for (const e of (await core.getCase(id)).events) last = e.entry;
+  core.events(id, (e) => {
+    if (e.entry <= last) return;
+    last = e.entry;
+    print(e);
+  });
+  try {
+    await core.nudge(id, { text });
+  } catch (error) {
+    fail((error as Error).message);
+  }
+  await follow(core, id, agent.name);
+  process.exit(0);
 } else if (command === "team") {
   const id = args[0] ?? fail("Name the case");
   const core = createCore({ agents: [], plugs: await withConfig(undefined) });
