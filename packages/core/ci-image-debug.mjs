@@ -9,7 +9,7 @@ const plug = gondolinSandbox(join(dir, "sandboxes"));
 log("opening");
 const sb = await plug.open({ caseId: "c_dbg.1", size: "small", network: "default", input: [{ name: "a.txt", data: new TextEncoder().encode("hello") }], image: { dockerfile: "FROM python:3.12-slim\nRUN pip install --no-cache-dir tabulate==0.9.0\n" } });
 log("opened");
-const r = await sb.env.exec("python3 -c 'import tabulate; print(tabulate.__version__)'; cat input/a.txt", {}, undefined);
+const r = await sb.env.exec("python3 -c 'import tabulate; print(tabulate.__version__)'; cat input/a.txt", {}, {});
 log(`exec: ${JSON.stringify(r).slice(0, 300)}`);
 await sb.destroy();
 log("destroyed");
