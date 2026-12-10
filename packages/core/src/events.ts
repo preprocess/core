@@ -28,7 +28,7 @@ export type RecordedEvent =
   | { type: "case.finished"; answers: Record<string, Json>; outputs: string[] }
   | { type: "case.failed"; reason: string; detail?: string };
 
-export type WaitReason = "turn_limit" | "unfinished" | "version_changed" | "error" | "not_allowed" | "approval" | "signoff" | "stopped" | "reply" | "provider";
+export type WaitReason = "turn_limit" | "unfinished" | "version_changed" | "error" | "not_allowed" | "approval" | "signoff" | "stopped" | "reply" | "provider" | "override";
 
 /** Every event a host sees: the recorded ones, plus turns and tool calls read from the transcript. */
 export type CaseEvent = (

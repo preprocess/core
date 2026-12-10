@@ -620,7 +620,7 @@ export class Core {
       const last = view.events.findLastIndex((e) => e.type === "person.message");
       for (const c of view.events.slice(last + 1)) if (c.type === "person.called") waitingOn.push(c.to as Recipient);
     }
-    if (["stopped", "unfinished", "turn_limit", "error"].includes(view.waiting?.reason ?? "")) waitingOn.push({ kind: "anyone" });
+    if (["stopped", "unfinished", "turn_limit", "error", "override"].includes(view.waiting?.reason ?? "")) waitingOn.push({ kind: "anyone" });
     const now = Date.now();
     await upsertCase(db, {
       id: view.id,
@@ -825,7 +825,7 @@ export class Core {
       }
       return await this.release(live, { keepSandbox: true });
     }
-    if (reason === "reply" || reason === "stopped" || reason === "unfinished" || reason === "error") {
+    if (reason === "reply" || reason === "stopped" || reason === "unfinished" || reason === "error" || reason === "override") {
       await this.record(live, { type: "case.resumed" });
       await live.conversation.configure({ maxTurns: live.agent.turnLimit?.turns ?? DEFAULT_TURN_LIMIT }, ctx);
       await live.conversation.submit({ type: "input", content: note }, ctx);
@@ -982,12 +982,13 @@ export class Core {
           const id = `${live.id}/${api.taskId}`;
           await this.record(live, { type: "override.requested", id, path, value: JSON.parse(JSON.stringify(value ?? null)) as Json, reason }, commitOf(api));
           live.held.set(path, id);
+          await this.plugs.notify?.notify({ caseId: live.id, agent: agent.name, to: { kind: "anyone" }, message: `The agent asks to change ${path} from ${JSON.stringify(set.value)} to ${JSON.stringify(value)}: ${reason}` });
           await this.check(live, { force: true, commit: commitOf(api) });
           return {
             output: [
               {
                 type: "text" as const,
-                text: `Asked to change ${path}. Until someone answers, ${path} and every rule that reads it are blocked and the case can't finish: don't build on ${path}. Work on what doesn't depend on it, or end your turn; you'll be told the answer.`,
+                text: `Asked to change ${path}. Until someone answers, ${path} and every rule that reads it are blocked and the case can't finish: don't build on ${path}. Work on what doesn't depend on it, then end your turn: the case waits for the answer, and you'll be told it. Don't call anyone about it; they're told already.`,
               },
             ],
           };
@@ -1117,7 +1118,7 @@ export class Core {
         live.providerRetries = 0;
         if (!live.sandbox) return;
         const events = buildView(live.id, await allEntries(live.conversation)).events;
-        const lastMessage = events.findLastIndex((e) => e.type === "person.message");
+        const lastMessage = events.findLastIndex((e) => e.type === "person.message" || e.type === "override.answered" || e.type === "answers.edited");
         const openCalls = events.slice(lastMessage + 1).filter((e) => e.type === "person.called") as Extract<CaseEvent, { type: "person.called" }>[];
         if (openCalls.length > 0) {
           await this.record(live, { type: "case.waiting", reason: "reply", detail: `Waiting for a reply from ${openCalls.map((c) => describeRecipient(c.to as Recipient)).join(", ")}` });
@@ -1127,6 +1128,10 @@ export class Core {
         if (!pass) return;
         if (pass.kind === "crashed") {
           await this.record(live, { type: "case.waiting", reason: "error", detail: `The agent's validation code crashed at ${pass.path}:\n${pass.error}` });
+          return await this.release(live, { keepSandbox: true });
+        }
+        if (!pass.complete && live.held.size > 0) {
+          await this.record(live, { type: "case.waiting", reason: "override", detail: `Waiting for an answer to the request to override ${[...live.held.keys()].join(", ")}` });
           return await this.release(live, { keepSandbox: true });
         }
         if (!pass.complete) {

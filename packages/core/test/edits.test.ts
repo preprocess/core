@@ -27,7 +27,7 @@ describe("people editing answers", () => {
     expect(view.waiting?.detail).toContain(`version ${view.answersVersion}`);
 
     // A message runs the agent; it writes over the person's value, which is put back, then asks to override.
-    faux.setResponses([writeAnswers({ total: 60, note: "b" }), call("override", { path: "total", value: 60, reason: "The invoice says 60." }), say("Done."), say("Waiting on the override.")]);
+    faux.setResponses([writeAnswers({ total: 60, note: "b" }), call("override", { path: "total", value: 60, reason: "The invoice says 60." }), say("Done.")]);
     await core.message(id, { by: { id: "sam" }, text: "Check again." });
     view = await core.settled(id);
     const put = view.events.find((e) => e.type === "tool.result" && e.text.includes("so it was put back")) as { text: string } | undefined;
@@ -35,7 +35,7 @@ describe("people editing answers", () => {
     expect(view.answers).toMatchObject({ total: 150, note: "b" });
     expect(view.overrides).toMatchObject([{ path: "total", value: 60, reason: "The invoice says 60." }]);
     // An open request holds the field: the case can't finish or ask for sign-off.
-    expect(view.waiting?.reason).toBe("unfinished");
+    expect(view.waiting?.reason).toBe("override");
     expect(view.problems.total).toEqual({ state: "blocked", message: "waits for an answer to the agent's override request" });
 
     faux.setResponses([say("Done.")]);
