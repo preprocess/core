@@ -1,0 +1,21 @@
+LUCCA OSTERIA
+1100 Valencia St, San Francisco CA 94110
+
+Table 14        Server: Marco        Covers: 6
+Date: 11/24/2026  20:47
+
+  Antipasti misti x2              48.00
+  Tagliatelle al ragu x3          87.00
+  Branzino x2                     78.00
+  Bistecca fiorentina             96.00
+  Contorni x4                     44.00
+  Dolci x4                        49.00
+  Barolo 2019 (btl)               96.00
+                               --------
+  Subtotal                       498.00
+  Tax 8.65%                       43.08
+  Tip                             90.00
+                               --------
+  TOTAL                          631.08
+
+  VISA ****3310   APPROVED

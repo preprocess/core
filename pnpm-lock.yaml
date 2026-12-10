@@ -176,6 +176,12 @@ importers:
         specifier: 7.0.2
         version: 7.0.2
 
+  examples/expense-review:
+    dependencies:
+      '@preprocess/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+
   examples/invoice-check:
     dependencies:
       '@preprocess/core':

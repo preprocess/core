@@ -1,0 +1,13 @@
+UNITED AIRLINES  -  eTicket Itinerary and Receipt
+Confirmation: KX7Q2M          Issue date: 28 OCT 2026
+Passenger: CHEN/MAYA MS
+
+  16 NOV  UA 958   SFO 13:05  ->  FRA 08:40+1   Economy (K)
+  17 NOV  LH 1780  FRA 10:15  ->  BER 11:25     Economy (K)   [operated by Lufthansa]
+  19 NOV  UA 9363  BER 09:40  ->  SFO 14:55     Economy (K)
+
+  Airfare                         USD   1,022.00
+  Taxes, fees and charges         USD     162.60
+  ---------------------------------------------
+  Total                           USD   1,184.60
+  Form of payment: AX XXXXXXXXXXX2007

@@ -1,0 +1,6 @@
+{
+  "name": "example-expense-review",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@preprocess/core": "workspace:*" }
+}
