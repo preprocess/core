@@ -336,8 +336,12 @@ if (command === "dev") {
   const agent = await loadAgent(path);
   const core = createCore({ agents: [agent], plugs: await withConfig(path) });
   const memoryId = id ?? fail("Name the memory");
-  if (action === "remove") await core.removeMemory(memoryId, { by: person });
-  else await core.decideMemory(memoryId, { by: person, approve: action === "approve" });
+  try {
+    if (action === "remove") await core.removeMemory(memoryId, { by: person });
+    else await core.decideMemory(memoryId, { by: person, approve: action === "approve" });
+  } catch (error) {
+    fail((error as Error).message);
+  }
   console.log(`${action === "approve" ? "Approved" : action === "refuse" ? "Refused" : "Removed"} ${memoryId}.`);
 } else if (command === "reindex") {
   const { indexed, skipped } = await createCore({ agents: [], plugs }).reindex();
