@@ -62,7 +62,8 @@ export class Validator {
     private readonly options: ValidatorOptions,
   ) {}
 
-  async pass(text: string, opts: { final?: boolean; fresh?: boolean } = {}): Promise<Pass> {
+  /** `held`: paths that are blocked for a reason outside the answers; rules that read them are blocked too. */
+  async pass(text: string, opts: { final?: boolean; fresh?: boolean; held?: Readonly<Record<string, string>> } = {}): Promise<Pass> {
     let answers: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(text);
@@ -101,6 +102,7 @@ export class Validator {
       }
     };
     await walk(this.root, answers, "");
+    for (const [path, message] of Object.entries(opts.held ?? {})) statuses[path] = { state: "blocked", message };
 
     // 2. Lookup fields: find the item behind each value.
     const found: Record<string, unknown> = {};
@@ -219,7 +221,8 @@ export class Validator {
     return { kind: "checked", answers, statuses, found, report, complete };
   }
 
-  private async shapeProblem(node: Node, value: unknown): Promise<string | undefined> {
+  /** What is wrong with a value's type or form for this field, if anything. */
+  async shapeProblem(node: Node, value: unknown): Promise<string | undefined> {
     switch (node.kind) {
       case "group":
         return typeof value === "object" && !Array.isArray(value) ? undefined : "must be an object";
@@ -299,10 +302,13 @@ export function getAt(obj: unknown, path: string): unknown {
   return cur;
 }
 
-function setAt(obj: unknown, path: string, value: unknown): void {
+export function setAt(obj: unknown, path: string, value: unknown): void {
   const segs = segments(path);
   let cur = obj as Record<string | number, unknown>;
-  for (const s of segs.slice(0, -1)) cur = cur[s] as Record<string | number, unknown>;
+  for (const [i, s] of segs.slice(0, -1).entries()) {
+    if (cur[s] === null || typeof cur[s] !== "object") cur[s] = typeof segs[i + 1] === "number" ? [] : {};
+    cur = cur[s] as Record<string | number, unknown>;
+  }
   cur[segs.at(-1)!] = value;
 }
 

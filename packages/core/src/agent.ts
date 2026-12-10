@@ -108,7 +108,7 @@ export function defineAgent<A extends AnswersOf<M> = typeof DEFAULT_ANSWERS, M e
   return definition;
 }
 
-export const RESERVED_TOOLS = new Set(["read", "write", "edit", "bash", "validate", "lookup", "call", "codemode", "remember"]);
+export const RESERVED_TOOLS = new Set(["read", "write", "edit", "bash", "validate", "lookup", "call", "codemode", "remember", "override"]);
 
 /** The agent with defaults filled in. */
 export function normalize(definition: AgentDefinition<any, any>): Agent {
