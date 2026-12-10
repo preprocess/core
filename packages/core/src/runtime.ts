@@ -578,11 +578,19 @@ export class Core {
     return out;
   }
 
-  /** Rebuilds the case index from every case's record. */
-  async reindex(): Promise<number> {
-    const ids = await this.plugs.storage.list();
-    for (const id of ids) await this.indexCase(await this.getCase(id));
-    return ids.length;
+  /** Rebuilds the case index from every case's record. Records that can't be read are skipped and listed. */
+  async reindex(): Promise<{ indexed: number; skipped: { id: string; error: string }[] }> {
+    const skipped: { id: string; error: string }[] = [];
+    let indexed = 0;
+    for (const id of await this.plugs.storage.list()) {
+      try {
+        await this.indexCase(await this.getCase(id));
+        indexed++;
+      } catch (error) {
+        skipped.push({ id, error: (error as Error).message });
+      }
+    }
+    return { indexed, skipped };
   }
 
   private async record(live: LiveCase, event: RecordedEvent, commit?: CommitFn): Promise<void> {

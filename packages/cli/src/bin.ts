@@ -316,7 +316,9 @@ if (command === "dev") {
     console.log(`${r.id}  ${r.agent.padEnd(16)} ${(r.status + (r.waiting ? ` (${r.waiting.reason})` : "")).padEnd(22)} ${when}  by ${r.startedBy}  ${short(r.metadata, 60)}`);
   }
 } else if (command === "reindex") {
-  console.log(`Indexed ${await createCore({ agents: [], plugs }).reindex()} cases.`);
+  const { indexed, skipped } = await createCore({ agents: [], plugs }).reindex();
+  console.log(`Indexed ${indexed} cases.`);
+  for (const s of skipped) console.log(`  skipped ${s.id}: ${s.error}`);
 } else if (command === "show") {
   const id = args[0] ?? fail("Name the case");
   caseId = id;

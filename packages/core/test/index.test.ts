@@ -55,7 +55,7 @@ describe("the case index", () => {
     await core.settled(id);
     const fresh = createCore({ agents: [agent], plugs: { ...plugs, people, sql: (await import("../src/node/index.ts")).sqliteDatabase(`${plugs.storage === undefined ? "" : ""}${(await import("node:os")).tmpdir()}/reindex-${Date.now()}.sqlite`) } });
     expect(await fresh.listCases()).toEqual([]);
-    expect(await fresh.reindex()).toBe(1);
+    expect(await fresh.reindex()).toEqual({ indexed: 1, skipped: [] });
     expect((await fresh.listCases()).map((r) => r.id)).toEqual([id]);
   });
 });
