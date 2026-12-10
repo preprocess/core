@@ -42,6 +42,6 @@ run("the Gondolin sandbox", () => {
     expect(inputWrite.isError).toBe(true);
     expect(inputWrite.text).toMatch(/read-only/);
     expect(view.status).toBe("finished");
-    expect(new TextDecoder().decode(await plugs.files.get(id, "output/r.txt"))).toBe("42\n");
+    expect(new TextDecoder().decode(await plugs.files.get(`${id}.1`, "output/r.txt"))).toBe("42\n");
   }, 180_000);
 });
