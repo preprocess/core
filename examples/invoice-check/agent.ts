@@ -1,4 +1,4 @@
-import { defineAgent, group, schema, tool } from "@preprocess/core";
+import { defineAgent, group, manager, schema, tool } from "@preprocess/core";
 import { skill } from "@preprocess/core/node";
 import { answers } from "./answers.ts";
 import { issueCreditNote } from "./credits.ts";
@@ -19,6 +19,7 @@ export default defineAgent({
       run: ({ customerId, amount }) => issueCreditNote(customerId, amount),
     }),
   },
+  memories: { approval: manager() },
   skills: [await skill(new URL("./skills/invoice-rules", import.meta.url))],
   sandbox: { size: "small", network: "default" },
 });

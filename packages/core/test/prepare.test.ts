@@ -26,9 +26,8 @@ describe("prepare", () => {
     expect(results[0]!.text).toContain('"discount": 0.1');
     expect(results[0]!.text).toContain('"token": 3');
     expect(results[1]!.isError).toBe(true);
-    const started = view.events.find((e) => e.type === "case.started") as { prepared: string[]; environment: string };
+    const started = view.events.find((e) => e.type === "case.started") as { prepared: string[] };
     expect(started.prepared).toEqual(["contract.json", "notes.txt"]);
-    expect(started.environment).toBe("development");
     const system = (await core.entries(id)).find((e) => e.kind === "pi.system");
     expect(JSON.stringify(system?.model)).toContain("case/data/ holds data loaded for this case: contract.json, notes.txt");
     expect(view.status).toBe("finished");
@@ -39,22 +38,5 @@ describe("prepare", () => {
     const core = createCore({ agents: [agent(async () => { throw new Error("CRM down"); })], plugs });
     await expect(core.startCase({ agent: "prep", metadata: { customerId: "42" }, by: { id: "sam" } })).rejects.toThrow("The agent's prepare failed, so the case didn't start: CRM down");
     expect(await plugs.storage.list()).toEqual([]);
-  });
-});
-
-describe("environment", () => {
-  it("records the environment and filters the index by it", async () => {
-    const { faux, plugs } = setup();
-    const core = createCore({ agents: [agent(undefined)], plugs });
-    faux.setResponses([writeAnswers({ result: "a" }), say("Done.")]);
-    const a = await core.startCase({ agent: "prep", metadata: { customerId: "1" }, by: { id: "sam" }, environment: "production" });
-    await core.settled(a.id);
-    faux.setResponses([writeAnswers({ result: "b" }), say("Done.")]);
-    const b = await core.startCase({ agent: "prep", metadata: { customerId: "2" }, by: { id: "sam" } });
-    await core.settled(b.id);
-    expect((await core.getCase(a.id)).environment).toBe("production");
-    expect((await core.listCases({ environment: "production" })).map((r) => r.id)).toEqual([a.id]);
-    expect((await core.listCases({ environment: "development" })).map((r) => r.id)).toEqual([b.id]);
-    await expect(core.startCase({ agent: "prep", metadata: { customerId: "3" }, by: { id: "sam" }, environment: "Prod!" })).rejects.toThrow(/Environment/);
   });
 });
