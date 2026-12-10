@@ -14,6 +14,8 @@ const HELP = `preprocess: run agents on your machine
       Start a case and follow it to the end.
   preprocess resume <agent.ts> <case-id> [--as <person>]
       Pick up a case: one whose process stopped, or one waiting for an approval, a sign-off, a continue or a message.
+  preprocess again <agent.ts> <case-id> [--as <person>]
+      Run a case again: an unfinished one gets a fresh attempt (<case-id>.2, ...); a finished one makes a new case.
   preprocess list [--agent <name>] [--status <status>] [--waiting-on <person>] [--text <words>] [--meta key=value]...
       List cases, newest activity first.
   preprocess reindex
@@ -110,7 +112,9 @@ function short(value: unknown, max = 120): string {
 function print(event: CaseEvent): void {
   switch (event.type) {
     case "case.started":
-      return console.log(`▸ case ${caseId} started (${event.agent}, sandbox: ${sandbox}, by ${event.by.id})${event.prepared.length ? `\n    prepared case/data/: ${event.prepared.join(", ")}` : ""}${event.memories.length ? `\n    memories: ${event.memories.length}` : ""}`);
+      return console.log(`▸ case ${caseId} started (${event.agent}, sandbox: ${sandbox}, by ${event.by.id}${event.rerunOf ? `, running ${event.rerunOf} again` : ""})${event.prepared.length ? `\n    prepared case/data/: ${event.prepared.join(", ")}` : ""}${event.memories.length ? `\n    memories: ${event.memories.length}` : ""}`);
+    case "attempt.replaced":
+      return console.log(`▸ replaced by attempt ${event.next} (${event.by.id})`);
     case "case.resumed":
       return console.log(`▸ case resumed`);
     case "turn": {
@@ -210,14 +214,14 @@ function printFull(entry: { id: unknown; kind: string; model?: readonly unknown[
 
 function summary(view: CaseView): void {
   console.log("");
-  console.log(`Case ${view.id}: ${view.status}${view.waiting ? ` (${view.waiting.reason})` : ""}`);
+  console.log(`Case ${view.id} (attempt ${view.attempt}): ${view.status}${view.waiting ? ` (${view.waiting.reason})` : ""}`);
   if (Object.keys(view.answers).length > 0) {
     console.log(`Answers (version ${view.answersVersion}):`);
     for (const [k, v] of Object.entries(view.answers)) console.log(`  ${k}: ${short(v, 300)}`);
   }
   if (view.outputs.length > 0) console.log(`Files: ${view.outputs.join(", ")}`);
-  console.log(`Case folder: ${resolve(values.dir ?? ".preprocess", "files", view.id)}`);
-  console.log(`Record: ${resolve(values.dir ?? ".preprocess", "cases", `${view.id}.sqlite`)}`);
+  console.log(`Case folder: ${resolve(values.dir ?? ".preprocess", "files", view.attempt)}`);
+  console.log(`Record: ${resolve(values.dir ?? ".preprocess", "cases", `${view.attempt}.sqlite`)}`);
 }
 
 let caseId = "";
@@ -340,6 +344,26 @@ if (command === "dev") {
   });
   await core.resume(id);
   await follow(core, id, agent.name);
+  process.exit(0);
+} else if (command === "again") {
+  const agent = await loadAgent(args[0]);
+  const core = createCore({ agents: [agent], plugs: await withConfig(args[0]) });
+  let result: { id: string; attempt?: string };
+  try {
+    result = await core.runAgain(args[1] ?? fail("Name the case"), { by: person });
+  } catch (error) {
+    fail((error as Error).message);
+  }
+  caseId = result.id;
+  console.log(result.attempt ? `▸ case ${result.id}: fresh attempt ${result.attempt}` : `▸ new case ${result.id}, running ${args[1]} again`);
+  let last = 0;
+  for (const e of (await core.getCase(result.id)).events) print((last = e.entry, e));
+  core.events(result.id, (e) => {
+    if (e.entry <= last) return;
+    last = e.entry;
+    print(e);
+  });
+  await follow(core, result.id, agent.name);
   process.exit(0);
 } else if (command === "list") {
   const core = createCore({ agents: [], plugs });

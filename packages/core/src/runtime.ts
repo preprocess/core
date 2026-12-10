@@ -58,12 +58,17 @@ export interface StartCaseRequest {
   readonly metadata?: Record<string, unknown>;
   readonly files?: readonly CaseFile[];
   readonly by: Person;
+  /** The finished case this one runs again. */
+  readonly rerunOf?: string;
 }
 
-export type CaseStatus = "running" | "waiting" | "finished" | "failed";
+/** `replaced`: an attempt that a fresh attempt of the same case took over from. */
+export type CaseStatus = "running" | "waiting" | "finished" | "failed" | "replaced";
 
 export interface CaseView {
   readonly id: string;
+  /** The attempt this view shows: `<case id>.<n>`. Running a case again makes a new attempt. */
+  readonly attempt: string;
   readonly agent: string;
   readonly status: CaseStatus;
   readonly waiting?: { readonly reason: WaitReason; readonly detail?: string };
@@ -140,20 +145,26 @@ export class Core {
       const problems = metaCheck.kind === "checked" ? Object.entries(metaCheck.statuses).map(([p, s]) => `${p} ${label(s)}`) : [metaCheck.error];
       throw new Error(`Metadata doesn't match the agent's shape: ${problems.join("; ")}`);
     }
-    const root = resolveSchema(agent, metadata);
     for (const f of request.files ?? []) {
       if (!/^[^/\\]+$/.test(f.name) || f.name === "." || f.name === "..") throw new Error(`File name "${f.name}" must be a plain name`);
     }
 
-    const id = newCaseId();
-    const prepared = agent.prepare ? await this.runPrepare(id, agent, metadata) : {};
-    for (const f of request.files ?? []) await this.plugs.files.put(id, `input/${f.name}`, f.data);
+    const caseId = newCaseId();
+    await this.startAttempt(`${caseId}.1`, agent, metadata, request.files ?? [], request.by, request.rerunOf);
+    return { id: caseId };
+  }
+
+  /** Starts one attempt of a case: its files, sandbox and record, then its first run. */
+  private async startAttempt(id: string, agent: Agent, metadata: Record<string, unknown>, files: readonly CaseFile[], by: Person, rerunOf?: string): Promise<void> {
+    const root = resolveSchema(agent, metadata);
+    const prepared = agent.prepare ? await this.runPrepare(caseOf(id), agent, metadata) : {};
+    for (const f of files) await this.plugs.files.put(id, `input/${f.name}`, f.data);
     for (const [name, data] of Object.entries(prepared)) await this.plugs.files.put(id, `case/data/${name}`, data);
     const memories = agent.memories ? await this.listMemories({ agent: agent.name, status: "approved" }) : [];
     if (memories.length > 0) await this.plugs.files.put(id, MEMORIES_FILE, new TextEncoder().encode(memories.map((m) => `- ${m.text}\n`).join("")));
-    const allowed = await (this.plugs.mayContinue ?? ALWAYS_CONTINUE).check(id, agent.name);
+    const allowed = await (this.plugs.mayContinue ?? ALWAYS_CONTINUE).check(caseOf(id), agent.name);
     const storage = await this.plugs.storage.open(id);
-    const sandbox = allowed.ok ? await this.openSandbox(id, agent, request.files ?? []) : undefined;
+    const sandbox = allowed.ok ? await this.openSandbox(id, agent, files) : undefined;
     if (sandbox) await this.prepareFolder(sandbox, root, metadata, true, agent, id);
 
     const started: RecordedEvent = {
@@ -161,24 +172,68 @@ export class Core {
       agent: agent.name,
       version: fingerprint(agent),
       metadata: metadata as Record<string, Json>,
-      files: (request.files ?? []).map((f) => f.name),
+      files: files.map((f) => f.name),
       prepared: Object.keys(prepared),
       memories: memories.map((m) => m.id),
-      by: request.by.name ? { id: request.by.id, name: request.by.name } : { id: request.by.id },
+      by: personJson(by),
+      ...(rerunOf ? { rerunOf } : {}),
     };
     const live = await this.openCase(id, agent, root, metadata, storage, sandbox, started);
     if (!allowed.ok) {
       await this.record(live, { type: "case.waiting", reason: "not_allowed", detail: allowed.reason });
       await this.release(live);
-      return { id };
+      return;
     }
-    await live.conversation.submit({ type: "input", content: kickoff(metadata, request.files ?? []) }, ctx);
+    await live.conversation.submit({ type: "input", content: kickoff(metadata, files) }, ctx);
     this.run(live);
-    return { id };
+  }
+
+  /** The current attempt of a case, or the attempt itself when given one. */
+  private async current(id: string): Promise<string> {
+    if (id.includes(".")) return id;
+    const attempts = (await this.plugs.storage.list()).filter((s) => s.startsWith(`${id}.`));
+    if (attempts.length === 0) throw new Error(`No case ${id}`);
+    return attempts.reduce((a, b) => (attemptNumber(b) > attemptNumber(a) ? b : a));
+  }
+
+  /**
+   * Runs a case again. An unfinished case keeps its ID: its attempt is cancelled (run, sandbox, pending approvals) and
+   * kept as history, and a fresh attempt starts from the same files and metadata on the agent code loaded now. A
+   * finished case can't change, so it makes a new case that records which case it runs again.
+   */
+  async runAgain(id: string, request: { by: Person }): Promise<{ id: string; attempt?: string }> {
+    await this.mustWork(request.by, id);
+    const view = await this.getCase(id);
+    const agent = this.agents.get(view.agent);
+    if (!agent) throw new Error(`Agent "${view.agent}" isn't loaded`);
+    if (view.status === "replaced") throw new Error(`${view.attempt} was already replaced; run the case ${view.id} again instead`);
+    const started = view.events.find((e) => e.type === "case.started") as Extract<CaseEvent, { type: "case.started" }>;
+    const files: CaseFile[] = [];
+    for (const name of started.files) files.push({ name, data: (await this.plugs.files.get(view.attempt, `input/${name}`)) ?? new Uint8Array() });
+    if (view.status === "finished") return this.startCase({ agent: agent.name, metadata: started.metadata, files, by: request.by, rerunOf: view.id });
+
+    const next = `${view.id}.${attemptNumber(view.attempt) + 1}`;
+    const live = this.open.get(view.attempt);
+    if (live) {
+      live.stopping = true;
+      await live.conversation.abort(ctx).catch(() => {});
+      await live.driving?.catch(() => {});
+      this.open.delete(view.attempt);
+      await live.harness.close(ctx).catch(() => {});
+    }
+    const stand = normalize({ name: view.agent, model: "none/none", instructions: "" });
+    const record = await this.openCase(view.attempt, stand, schema.group({}), started.metadata, await this.plugs.storage.open(view.attempt), undefined, undefined);
+    await this.record(record, { type: "attempt.replaced", by: personJson(request.by), next });
+    await this.release(record);
+    const sandbox = live?.sandbox ?? (await this.openSandbox(view.attempt, agent, []).catch(() => undefined));
+    await sandbox?.destroy().catch(() => {});
+    await this.startAttempt(next, agent, started.metadata, files, request.by);
+    return { id: view.id, attempt: next };
   }
 
   /** Picks a case up again after the process that ran it stopped. Does nothing for a case that isn't running. */
   async resume(id: string): Promise<CaseView> {
+    id = await this.current(id);
     if (this.open.has(id)) return this.getCase(id);
     const view = await this.getCase(id);
     if (view.status !== "running" && view.waiting?.reason !== "approval" && view.waiting?.reason !== "provider") return view;
@@ -192,6 +247,7 @@ export class Core {
 
   /** Stops the current run. The case then waits for a person. */
   async stop(id: string, request: { by: Person }): Promise<void> {
+    id = await this.current(id);
     await this.mustWork(request.by, id);
     const live = this.open.get(id);
     if (!live?.driving) throw new Error(`Case ${id} isn't running`);
@@ -202,6 +258,7 @@ export class Core {
 
   /** Writes to the agent. A stopped or waiting case picks up again; at the turn limit the message waits for a continue. */
   async message(id: string, request: { by: Person; text: string }): Promise<void> {
+    id = await this.current(id);
     await this.mustWork(request.by, id);
     const view = await this.getCase(id);
     if (view.status === "finished" || view.status === "failed") throw new Error(`Case ${id} is ${view.status}`);
@@ -219,6 +276,7 @@ export class Core {
 
   /** Lets a run that reached the turn limit go on, when the agent's code allows it. */
   async continue(id: string, request: { by: Person }): Promise<void> {
+    id = await this.current(id);
     await this.mustWork(request.by, id);
     const view = await this.getCase(id);
     if (view.waiting?.reason !== "turn_limit") throw new Error(`Case ${id} isn't waiting at the turn limit`);
@@ -239,6 +297,7 @@ export class Core {
 
   /** Signs the case off on the answers version the person looked at. Refused if the answers changed since. */
   async signOff(id: string, request: { by: Person; answersVersion: number }): Promise<void> {
+    id = await this.current(id);
     const view = await this.getCase(id);
     const requested = view.events.findLast((e) => e.type === "signoff.requested") as Extract<CaseEvent, { type: "signoff.requested" }> | undefined;
     if (view.waiting?.reason !== "signoff" || !requested) throw new Error(`Case ${id} isn't waiting for sign-off`);
@@ -383,6 +442,7 @@ export class Core {
 
   /** Follows a case's events as they are written. Returns a function that stops following. */
   events(id: string, listener: (event: CaseEvent) => void): () => void {
+    id = caseOf(id);
     let set = this.listeners.get(id);
     if (!set) this.listeners.set(id, (set = new Set()));
     set.add(listener);
@@ -391,6 +451,7 @@ export class Core {
 
   /** Resolves once the case is no longer running: finished, failed, or waiting for a person (an approval included). */
   async settled(id: string): Promise<CaseView> {
+    id = await this.current(id);
     const live = this.open.get(id);
     if (!live?.driving) return this.getCase(id);
     let stop = () => {};
@@ -406,11 +467,13 @@ export class Core {
   }
 
   async getCase(id: string): Promise<CaseView> {
+    id = await this.current(id);
     return buildView(id, await this.entries(id));
   }
 
   /** The case's whole record: pi-durable's transcript (prompts, messages, tool calls and results) and the core's events, in order. */
   async entries(id: string): Promise<EntryRecord[]> {
+    id = await this.current(id);
     const live = this.open.get(id);
     let harness = live?.harness;
     let conversation = live?.conversation;
@@ -600,7 +663,7 @@ export class Core {
       live.lastEntry = Math.max(live.lastEntry, Number(entry.id));
       if (EventEntry.is(entry)) recorded = true;
       const event = toEvent(entry, () => ++live.turns);
-      if (event) for (const l of this.listeners.get(live.id) ?? []) l(event);
+      if (event) for (const l of this.listeners.get(caseOf(live.id)) ?? []) l(event);
     }
     if (recorded) await this.indexCase(buildView(live.id, await allEntries(live.conversation)));
   }
@@ -608,7 +671,7 @@ export class Core {
   /** Writes the case's row in the case index, when there is one. */
   private async indexCase(view: CaseView): Promise<void> {
     const db = await this.index();
-    if (!db) return;
+    if (!db || view.status === "replaced") return;
     const started = view.events.find((e) => e.type === "case.started") as Extract<CaseEvent, { type: "case.started" }>;
     const waitingOn: WaitingOn[] = [];
     if (view.waiting?.reason === "approval") for (const a of view.approvals) waitingOn.push(a.approver);
@@ -673,7 +736,10 @@ export class Core {
   async reindex(): Promise<{ indexed: number; skipped: { id: string; error: string }[] }> {
     const skipped: { id: string; error: string }[] = [];
     let indexed = 0;
-    for (const id of await this.plugs.storage.list()) {
+    const all = await this.plugs.storage.list();
+    const latest = new Map<string, string>();
+    for (const id of all) if (!latest.has(caseOf(id)) || attemptNumber(id) > attemptNumber(latest.get(caseOf(id))!)) latest.set(caseOf(id), id);
+    for (const id of latest.values()) {
       try {
         await this.indexCase(await this.getCase(id));
         indexed++;
@@ -747,6 +813,7 @@ export class Core {
    * an error or unfinished work runs again; one waiting for sign-off asks the completion rule again.
    */
   async editAnswers(id: string, request: { by: Person; values: Record<string, unknown> }): Promise<void> {
+    id = await this.current(id);
     await this.mustWork(request.by, id);
     const view = await this.getCase(id);
     if (view.status === "finished" || view.status === "failed") throw new Error(`Case ${id} is ${view.status}`);
@@ -838,7 +905,7 @@ export class Core {
 
   private caseExtension(live: LiveCase, secret: (name: string) => string): Extension {
     const agent = live.agent;
-    const toolCtx = (context: Context): ToolContext => ({ caseId: live.id, metadata: live.metadata, signal: context.abortSignal ?? new AbortController().signal, secret });
+    const toolCtx = (context: Context): ToolContext => ({ caseId: caseOf(live.id), metadata: live.metadata, signal: context.abortSignal ?? new AbortController().signal, secret });
     const commitOf = (api: ToolExecutionApi): CommitFn => (change) => api.commit(change, ctx);
 
     const tools: ToolRegistration[] = [];
@@ -961,7 +1028,7 @@ export class Core {
           else if (to.startsWith("person:") && (writers.has(to.slice(7)) || to.slice(7) === started.by.id)) recipient = { kind: "person", id: to.slice(7) };
           else throw new Error(`Can't call "${to}". Call "manager", "anyone", "group:<name>", "starter", or "person:<id>" for someone who wrote in the case.`);
           await this.record(live, { type: "person.called", to: recipient as Json, message }, commitOf(api));
-          await this.plugs.notify?.notify({ caseId: live.id, agent: live.agent.name, to: recipient, message });
+          await this.plugs.notify?.notify({ caseId: caseOf(live.id), agent: live.agent.name, to: recipient, message });
           return { output: [{ type: "text" as const, text: `Called ${describeRecipient(recipient)}. They've been notified. If you need their answer to go on, end your turn: the case waits for their reply, which comes as a message.` }] };
         },
       }),
@@ -982,7 +1049,7 @@ export class Core {
           const id = `${live.id}/${api.taskId}`;
           await this.record(live, { type: "override.requested", id, path, value: JSON.parse(JSON.stringify(value ?? null)) as Json, reason }, commitOf(api));
           live.held.set(path, id);
-          await this.plugs.notify?.notify({ caseId: live.id, agent: agent.name, to: { kind: "anyone" }, message: `The agent asks to change ${path} from ${JSON.stringify(set.value)} to ${JSON.stringify(value)}: ${reason}` });
+          await this.plugs.notify?.notify({ caseId: caseOf(live.id), agent: agent.name, to: { kind: "anyone" }, message: `The agent asks to change ${path} from ${JSON.stringify(set.value)} to ${JSON.stringify(value)}: ${reason}` });
           await this.check(live, { force: true, commit: commitOf(api) });
           return {
             output: [
@@ -1010,7 +1077,7 @@ export class Core {
             const auto = agent.memories!.approval === "automatic";
             await db
               .insertInto("memories")
-              .values({ id, agent: agent.name, text: text.trim(), why: why.trim(), status: auto ? "approved" : "proposed", case_id: live.id, proposed_at: Date.now(), decided_by: auto ? "automatic" : null, decided_at: auto ? Date.now() : null })
+              .values({ id, agent: agent.name, text: text.trim(), why: why.trim(), status: auto ? "approved" : "proposed", case_id: caseOf(live.id), proposed_at: Date.now(), decided_by: auto ? "automatic" : null, decided_at: auto ? Date.now() : null })
               .onConflict((c) => c.column("id").doNothing())
               .execute();
             await this.record(live, { type: "memory.proposed", id, text: text.trim() }, commitOf(api));
@@ -1363,16 +1430,18 @@ function buildView(id: string, entries: EntryRecord[]): CaseView {
     if (e.type === "case.resumed" || e.type === "case.continued") (status = "running"), (waiting = undefined);
     if (e.type === "person.message" && waiting?.reason !== "turn_limit" && status === "waiting") (status = "running"), (waiting = undefined);
     if (e.type === "signoff.requested") (status = "waiting"), (waiting = { reason: "signoff", detail: `needs ${describeApprover(e.approver)} on answers version ${e.version}` });
+    if (e.type === "attempt.replaced") (status = "replaced"), (waiting = undefined);
     if (e.type === "case.failed") (status = "failed"), (failure = e.detail ? { reason: e.reason, detail: e.detail } : { reason: e.reason });
     if (e.type === "case.finished") (status = "finished"), (waiting = undefined), (outputs = e.outputs), (answers = e.answers);
     if (e.type === "answers.validated") (answers = e.answers), (answersVersion = e.version), (problems = e.statuses);
   }
   const approvals = [...pending.values()];
+  if (status === "replaced") approvals.length = 0;
   if (status === "running" && approvals.length > 0) {
     status = "waiting";
     waiting = { reason: "approval", detail: approvals.map((a) => `${a.tool} needs ${describeApprover(a.approver)}`).join("; ") };
   }
-  return { id, agent: started.agent, status, ...(waiting ? { waiting } : {}), ...(failure ? { failure } : {}), answers, answersVersion, problems, outputs, approvals, edited, overrides: [...overrides.values()], events };
+  return { id: caseOf(id), attempt: id, agent: started.agent, status, ...(waiting ? { waiting } : {}), ...(failure ? { failure } : {}), answers, answersVersion, problems, outputs, approvals, edited, overrides: [...overrides.values()], events };
 }
 
 function describeRecipient(r: Recipient): string {
@@ -1385,6 +1454,14 @@ function personJson(p: Person): { id: string; name?: string } {
 
 export function describeApprover(a: Approver): string {
   return a.kind === "anyone" ? "approval from anyone who works the case" : a.kind === "manager" ? "a Manager's approval" : `approval from ${a.name}`;
+}
+
+function caseOf(attempt: string): string {
+  return attempt.split(".")[0]!;
+}
+
+function attemptNumber(attempt: string): number {
+  return Number(attempt.split(".")[1] ?? 1);
 }
 
 function newCaseId(): string {

@@ -63,7 +63,7 @@ describe("one case, end to end", () => {
     expect(types.at(-1)).toBe("case.finished");
     const read = view.events.find((e) => e.type === "tool.result" && e.name === "read") as { text: string };
     expect(read.text).toContain("Invoice total: 120");
-    expect(new TextDecoder().decode(await plugs.files.get(id, "output/report.txt"))).toBe("report\n");
+    expect(new TextDecoder().decode(await plugs.files.get(`${id}.1`, "output/report.txt"))).toBe("report\n");
     expect(seen.length).toBeGreaterThan(0);
   });
 

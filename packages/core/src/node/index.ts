@@ -221,7 +221,7 @@ function onPath(program: string): boolean {
 }
 
 function safe(id: string): string {
-  if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error(`Bad case id "${id}"`);
+  if (!/^[A-Za-z0-9_-]+(\.\d+)?$/.test(id)) throw new Error(`Bad case id "${id}"`);
   return id;
 }
 
