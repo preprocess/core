@@ -75,7 +75,7 @@ describe("progressive validation", () => {
     const v = new Validator(claim().root, opts({ found }));
     let pass = await v.pass(JSON.stringify({ policy: "P-9" }));
     if (pass.kind !== "checked") throw new Error();
-    expect(pass.statuses.policy?.message).toMatch(/wasn't found by a lookup/);
+    expect(pass.statuses.policy?.message).toMatch(/isn't among the values a lookup returned/);
     pass = await v.pass(JSON.stringify({ policy: "P-2" }));
     if (pass.kind !== "checked") throw new Error();
     expect(pass.statuses.policy?.message).toBe("Policy is cancelled");

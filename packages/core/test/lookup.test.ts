@@ -62,7 +62,7 @@ describe("lookups", () => {
     expect(results[2]!.text).toBe("ok: 1 result in results/customers-acme.jsonl. One customer per line as JSON: id, name, region.");
     expect(results[3]!.text).toContain('"id":"C-1"');
     expect(results[3]!.text).toMatch(/Permission denied|Read-only|rc=1/);
-    expect(results[4]!.text).toContain("customer: \"C-9\" wasn't found by a lookup in this case");
+    expect(results[4]!.text).toContain('customer: "C-9" isn\'t among the values a lookup returned in this case');
     expect(results[4]!.text).toContain("ticket: Use the id createTicket returned");
     expect(results[6]!.text).toContain("customer: ok now");
     expect(results[6]!.text).toContain("ticket: ok now");
