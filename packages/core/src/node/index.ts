@@ -224,6 +224,7 @@ function buildImage(dir: string, image: Image): Promise<string> {
       if (!onPath("docker")) throw new Error("The agent's image needs Docker to build, and docker isn't on PATH");
       const keg = ["/opt/homebrew/opt/e2fsprogs/sbin", "/usr/local/opt/e2fsprogs/sbin"].find((p) => existsSync(p));
       if (keg && !onPath("mke2fs")) process.env.PATH = `${keg}${delimiter}${process.env.PATH ?? ""}`;
+      if (process.env.IMAGE_DEBUG) console.log("image: docker", new Date().toISOString());
       const tag = `preprocess-image:${hash}`;
       // Without a context, an empty folder, so docker doesn't send the current folder.
       const context = image.context ?? (await mkdtemp(join(tmpdir(), "preprocess-image-")));
@@ -240,7 +241,9 @@ function buildImage(dir: string, image: Image): Promise<string> {
       if (config.alpine) delete (config.alpine as { rootfsPackages?: string[] }).rootfsPackages;
       config.oci = { image: tag, pullPolicy: "never" };
       await rm(out, { recursive: true, force: true });
-      await buildAssets(config, { outputDir: `${out}.tmp`, verbose: false });
+      if (process.env.IMAGE_DEBUG) console.log("image: assets", new Date().toISOString());
+      await buildAssets(config, { outputDir: `${out}.tmp`, verbose: Boolean(process.env.IMAGE_DEBUG) });
+      if (process.env.IMAGE_DEBUG) console.log("image: built", new Date().toISOString());
       await rename(`${out}.tmp`, out);
       return out;
     })().finally(() => building.delete(hash));
