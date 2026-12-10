@@ -16,6 +16,9 @@ export type RecordedEvent =
   | { type: "signoff"; version: number; by: { id: string; name?: string } }
   | { type: "person.called"; to: Json; message: string }
   | { type: "memory.proposed"; id: string; text: string }
+  | { type: "answers.edited"; by: { id: string; name?: string }; values: Record<string, Json> }
+  | { type: "override.requested"; id: string; path: string; value: Json; reason: string }
+  | { type: "override.answered"; id: string; accept: boolean; by: { id: string; name?: string } }
   | { type: "person.message"; by: { id: string; name?: string }; text: string }
   | { type: "case.continued"; by: { id: string; name?: string } }
   | { type: "run.stopped"; by: { id: string; name?: string } }

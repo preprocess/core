@@ -23,7 +23,7 @@ import { normalize, type Agent, type AgentDefinition, type Approver, type ToolCo
 import { EventEntry, type CaseEvent, type Json, type RecordedEvent, type WaitReason } from "./events.ts";
 import { ALWAYS_CONTINUE, type CaseFile, type Person, type Plugs, type Recipient, type Sandbox } from "./plugs.ts";
 import { declarations, fieldsOf, jsonSchema, nodeAt, patternOf, schema, type Node } from "./schema.ts";
-import { getAt, label, Validator, type Pass, type Status } from "./validation.ts";
+import { getAt, label, setAt, Validator, type Pass, type Status } from "./validation.ts";
 import { openIndex, queryCases, queryMemories, upsertCase, type CaseQuery, type CaseRow, type IndexTables, type Memory, type WaitingOn } from "./index-db.ts";
 import type { Kysely } from "kysely";
 import { fingerprint } from "./version.ts";
@@ -74,6 +74,10 @@ export interface CaseView {
   readonly outputs: readonly string[];
   /** Tool calls waiting for approval. */
   readonly approvals: readonly { readonly id: string; readonly tool: string; readonly arguments: unknown; readonly approver: Approver }[];
+  /** Answers a person set, by path. The agent can't change them; it can ask to override one. */
+  readonly edited: Readonly<Record<string, { readonly by: string }>>;
+  /** The agent's requests to override a person's value, not answered yet. */
+  readonly overrides: readonly { readonly id: string; readonly path: string; readonly value: unknown; readonly reason: string }[];
   readonly events: readonly CaseEvent[];
 }
 
@@ -89,6 +93,8 @@ interface LiveCase {
   /** Lookup results by field pattern, then by key. */
   readonly lookups: Map<string, Map<string, unknown>>;
   readonly produced: Map<string, unknown[]>;
+  /** Answers a person set, by path. */
+  readonly edited: Map<string, { value: unknown; by: string }>;
   lookupCount: number;
   answersVersion: number;
   lastChecked?: string;
@@ -503,7 +509,7 @@ export class Core {
     const secret = await this.secretsFor(agent);
     const live = {
       id, agent, root, metadata, sandbox,
-      lookups: new Map(), produced: new Map(), lookupCount: 0, answersVersion: 0,
+      lookups: new Map(), produced: new Map(), edited: new Map(), lookupCount: 0, answersVersion: 0,
       lastEntry: 0, turns: 0, stopping: false,
     } as unknown as LiveCase;
     Object.assign(live, {
@@ -555,6 +561,11 @@ export class Core {
       }
       if (e.type === "tool.produced") live.produced.set(e.tool, [...(live.produced.get(e.tool) ?? []), e.value]);
       if (e.type === "answers.validated") live.answersVersion = e.version;
+      if (e.type === "answers.edited") for (const [path, value] of Object.entries(e.values)) live.edited.set(path, { value, by: e.by.id });
+      if (e.type === "override.answered" && e.accept) {
+        const asked = (await allEntries(conversation)).map((x) => (EventEntry.is(x) ? (x.data as RecordedEvent) : undefined)).find((x) => x?.type === "override.requested" && x.id === e.id);
+        if (asked?.type === "override.requested") live.edited.delete(asked.path);
+      }
     }
 
     const watch = await conversation.watch(ctx);
@@ -680,11 +691,14 @@ export class Core {
   private async check(live: LiveCase, options: { force?: boolean; final?: boolean; commit?: CommitFn }): Promise<Pass | undefined> {
     if (!live.sandbox) return undefined;
     const read = await live.sandbox.env.readTextFile(join(live.sandbox.root, ANSWERS_FILE), ctx);
-    const text = read.ok ? read.value : "";
+    let text = read.ok ? read.value : "";
     if (!options.force && !options.final && text === live.lastChecked) return undefined;
+    const kept = await this.keepEdits(live, text);
+    if (kept) text = kept.text;
     live.lastChecked = text;
-    const pass = await live.validator.pass(text, { final: options.final, fresh: options.final });
+    let pass = await live.validator.pass(text, { final: options.final, fresh: options.final });
     if (pass.kind === "crashed") return pass;
+    if (kept) pass = { ...pass, report: [...kept.report, ...pass.report] };
     const before = live.lastPass;
     live.lastPass = pass;
     await live.sandbox.writeProtected("case/status.json", JSON.stringify(Object.fromEntries(Object.entries(pass.statuses).map(([p, s]) => [p, label(s)])), null, 2) + "\n");
@@ -696,6 +710,121 @@ export class Core {
       options.commit,
     );
     return pass;
+  }
+
+  /** Puts back any answer a person set that the agent changed. Returns the corrected text, or undefined when nothing changed. */
+  private async keepEdits(live: LiveCase, text: string): Promise<{ text: string; report: string[] } | undefined> {
+    if (live.edited.size === 0 || !live.sandbox) return undefined;
+    let answers: unknown;
+    try {
+      answers = JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+    if (answers === null || typeof answers !== "object" || Array.isArray(answers)) return undefined;
+    const report: string[] = [];
+    for (const [path, { value, by }] of live.edited) {
+      if (JSON.stringify(getAt(answers, path) ?? null) === JSON.stringify(value ?? null)) continue;
+      setAt(answers, path, value);
+      report.push(`${path}: ${by} set this to ${JSON.stringify(value)}, so it was put back. A person's value stands; if you think it's wrong, ask with the override tool.`);
+    }
+    if (report.length === 0) return undefined;
+    const fixed = JSON.stringify(answers, null, 2) + "\n";
+    const w = await live.sandbox.env.writeFile(join(live.sandbox.root, ANSWERS_FILE), fixed, ctx);
+    if (!w.ok) throw w.error;
+    live.lastChecked = fixed;
+    return { text: fixed, report };
+  }
+
+  /**
+   * A person sets answers, by path (such as `total` or `items[0].amount`). Their values stand: the agent can't change
+   * them, only ask to override one. The rules run again. A running agent is told; a case waiting for a reply, a stop,
+   * an error or unfinished work runs again; one waiting for sign-off asks the completion rule again.
+   */
+  async editAnswers(id: string, request: { by: Person; values: Record<string, unknown> }): Promise<void> {
+    await this.mustWork(request.by, id);
+    const view = await this.getCase(id);
+    if (view.status === "finished" || view.status === "failed") throw new Error(`Case ${id} is ${view.status}`);
+    const live = await this.revive(id);
+    if (!live?.sandbox) throw new Error(`Case ${id} can't be opened: ${(await this.getCase(id)).waiting?.detail ?? ""}`);
+    for (const path of Object.keys(request.values)) {
+      if (!nodeAt(live.root, patternOf(path))) throw new Error(`No answer field "${path}"`);
+    }
+    const values = JSON.parse(JSON.stringify(request.values)) as Record<string, Json>;
+    for (const [path, value] of Object.entries(values)) live.edited.set(path, { value, by: request.by.id });
+    await this.record(live, { type: "answers.edited", by: personJson(request.by), values });
+    await this.applyEdits(live);
+    const who = request.by.name ?? request.by.id;
+    const note = `${who} set ${Object.entries(values).map(([p, v]) => `${p} to ${JSON.stringify(v)}`).join(", ")}. A person's value stands; if you think one is wrong, say why with the override tool.`;
+    await this.afterPersonChange(live, view, note);
+  }
+
+  /** Accepts or declines the agent's request to override a person's value. Anyone who works the case may answer. */
+  async answerOverride(overrideId: string, answer: { by: Person; accept: boolean }): Promise<void> {
+    const caseId = overrideId.split("/")[0]!;
+    await this.mustWork(answer.by, caseId);
+    const view = await this.getCase(caseId);
+    const asked = view.overrides.find((o) => o.id === overrideId);
+    if (!asked) throw new Error(`No open override request ${overrideId}`);
+    if (view.status === "finished" || view.status === "failed") throw new Error(`Case ${caseId} is ${view.status}`);
+    const live = await this.revive(caseId);
+    if (!live?.sandbox) throw new Error(`Case ${caseId} can't be opened`);
+    await this.record(live, { type: "override.answered", id: overrideId, accept: answer.accept, by: personJson(answer.by) });
+    const who = answer.by.name ?? answer.by.id;
+    if (answer.accept) {
+      live.edited.delete(asked.path);
+      const r = await live.sandbox.env.readTextFile(join(live.sandbox.root, ANSWERS_FILE), ctx);
+      const answers = r.ok ? (JSON.parse(r.value) as Record<string, unknown>) : {};
+      setAt(answers, asked.path, asked.value);
+      const w = await live.sandbox.env.writeFile(join(live.sandbox.root, ANSWERS_FILE), JSON.stringify(answers, null, 2) + "\n", ctx);
+      if (!w.ok) throw w.error;
+      await this.check(live, { force: true });
+    }
+    const note = answer.accept
+      ? `${who} accepted your override: ${asked.path} is now ${JSON.stringify(asked.value)}, and you can change it again.`
+      : `${who} declined your override of ${asked.path}; their value stands.`;
+    await this.afterPersonChange(live, view, note);
+  }
+
+  /** Writes the person-set values into answers.json and validates. */
+  private async applyEdits(live: LiveCase): Promise<void> {
+    const r = await live.sandbox!.env.readTextFile(join(live.sandbox!.root, ANSWERS_FILE), ctx);
+    let answers: Record<string, unknown> = {};
+    try {
+      const parsed = r.ok ? JSON.parse(r.value) : {};
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) answers = parsed;
+    } catch {}
+    for (const [path, { value }] of live.edited) setAt(answers, path, value);
+    const w = await live.sandbox!.env.writeFile(join(live.sandbox!.root, ANSWERS_FILE), JSON.stringify(answers, null, 2) + "\n", ctx);
+    if (!w.ok) throw w.error;
+    await this.check(live, { force: true });
+  }
+
+  /** What a case does after a person changes its answers: tell a running agent, run a waiting one, or ask the completion rule again. */
+  private async afterPersonChange(live: LiveCase, before: CaseView, note: string): Promise<void> {
+    if (before.status === "running" && live.driving) {
+      await live.conversation.submit({ type: "input", content: note }, ctx);
+      return;
+    }
+    const reason = before.waiting?.reason;
+    if (reason === "signoff") {
+      const pass = live.lastPass;
+      if (pass && pass.kind === "checked") {
+        const completion = live.agent.completion ? live.agent.completion({ answers: substitute(pass.answers, pass.found) as never, metadata: live.metadata as never }) : { kind: "signoff" as const, approver: { kind: "anyone" as const } };
+        const approver: Approver = completion.kind === "automatic" ? { kind: "anyone" } : completion.approver;
+        await this.record(live, { type: "signoff.requested", version: live.answersVersion, approver: approver as Approver & Json });
+      }
+      return await this.release(live, { keepSandbox: true });
+    }
+    if (reason === "reply" || reason === "stopped" || reason === "unfinished" || reason === "error") {
+      await this.record(live, { type: "case.resumed" });
+      await live.conversation.configure({ maxTurns: live.agent.turnLimit?.turns ?? DEFAULT_TURN_LIMIT }, ctx);
+      await live.conversation.submit({ type: "input", content: note }, ctx);
+      this.run(live);
+      return;
+    }
+    // Waiting for an approval, the turn limit or the provider: saved; the agent stays paused.
+    if (!live.driving) await this.release(live, { keepSandbox: true });
   }
 
   private caseExtension(live: LiveCase, secret: (name: string) => string): Extension {
@@ -825,6 +954,21 @@ export class Core {
           await this.record(live, { type: "person.called", to: recipient as Json, message }, commitOf(api));
           await this.plugs.notify?.notify({ caseId: live.id, agent: live.agent.name, to: recipient, message });
           return { output: [{ type: "text" as const, text: `Called ${describeRecipient(recipient)}. They've been notified. If you need their answer to go on, end your turn: the case waits for their reply, which comes as a message.` }] };
+        },
+      }),
+    );
+    tools.push(
+      defineTool({
+        name: "override",
+        description: `Ask to change an answer a person set. You can't change it yourself; anyone who works the case accepts or declines. Give the path (as in ${ANSWERS_FILE}, such as total or items[0].amount), the value you propose, and why. Keep working meanwhile.`,
+        parameters: { type: "object", properties: { path: { type: "string" }, value: {}, reason: { type: "string" } }, required: ["path", "value", "reason"], additionalProperties: false } as never,
+        execute: async (args: unknown, api) => {
+          const { path, value, reason } = args as { path: string; value: unknown; reason: string };
+          const set = live.edited.get(path);
+          if (!set) throw new Error(`No person set ${path}; change it in ${ANSWERS_FILE} yourself.`);
+          const id = `${live.id}/${api.taskId}`;
+          await this.record(live, { type: "override.requested", id, path, value: JSON.parse(JSON.stringify(value ?? null)) as Json, reason }, commitOf(api));
+          return { output: [{ type: "text" as const, text: `Asked to change ${path}. ${set.by}'s value stands until someone accepts; you'll be told the answer. Carry on.` }] };
         },
       }),
     );
@@ -1176,9 +1320,18 @@ function buildView(id: string, entries: EntryRecord[]): CaseView {
   let problems: Record<string, Status> = {};
   let outputs: string[] = [];
   const pending = new Map<string, CaseView["approvals"][number]>();
+  const edited: Record<string, { by: string }> = {};
+  const overrides = new Map<string, CaseView["overrides"][number]>();
   for (const e of events) {
     if (e.type === "approval.requested") pending.set(e.id, { id: e.id, tool: e.tool, arguments: e.arguments, approver: e.approver });
     if (e.type === "approval.answered") pending.delete(e.id);
+    if (e.type === "answers.edited") for (const path of Object.keys(e.values)) edited[path] = { by: e.by.id };
+    if (e.type === "override.requested") overrides.set(e.id, { id: e.id, path: e.path, value: e.value, reason: e.reason });
+    if (e.type === "override.answered") {
+      const o = overrides.get(e.id);
+      overrides.delete(e.id);
+      if (o && e.accept) delete edited[o.path];
+    }
     if (e.type === "case.waiting") (status = "waiting"), (waiting = e.detail ? { reason: e.reason, detail: e.detail } : { reason: e.reason });
     if (e.type === "case.resumed" || e.type === "case.continued") (status = "running"), (waiting = undefined);
     if (e.type === "person.message" && waiting?.reason !== "turn_limit" && status === "waiting") (status = "running"), (waiting = undefined);
@@ -1192,7 +1345,7 @@ function buildView(id: string, entries: EntryRecord[]): CaseView {
     status = "waiting";
     waiting = { reason: "approval", detail: approvals.map((a) => `${a.tool} needs ${describeApprover(a.approver)}`).join("; ") };
   }
-  return { id, agent: started.agent, status, ...(waiting ? { waiting } : {}), ...(failure ? { failure } : {}), answers, answersVersion, problems, outputs, approvals, events };
+  return { id, agent: started.agent, status, ...(waiting ? { waiting } : {}), ...(failure ? { failure } : {}), answers, answersVersion, problems, outputs, approvals, edited, overrides: [...overrides.values()], events };
 }
 
 function describeRecipient(r: Recipient): string {

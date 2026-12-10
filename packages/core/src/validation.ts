@@ -299,10 +299,13 @@ export function getAt(obj: unknown, path: string): unknown {
   return cur;
 }
 
-function setAt(obj: unknown, path: string, value: unknown): void {
+export function setAt(obj: unknown, path: string, value: unknown): void {
   const segs = segments(path);
   let cur = obj as Record<string | number, unknown>;
-  for (const s of segs.slice(0, -1)) cur = cur[s] as Record<string | number, unknown>;
+  for (const [i, s] of segs.slice(0, -1).entries()) {
+    if (cur[s] === null || typeof cur[s] !== "object") cur[s] = typeof segs[i + 1] === "number" ? [] : {};
+    cur = cur[s] as Record<string | number, unknown>;
+  }
   cur[segs.at(-1)!] = value;
 }
 

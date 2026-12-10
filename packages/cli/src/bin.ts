@@ -20,6 +20,10 @@ const HELP = `preprocess: run agents on your machine
       Rebuild the case list from every case's record.
   preprocess show <case-id> [--full]
       Print a case's record. --full prints everything the agent saw: prompts, messages, tool calls and full results.
+  preprocess edit <agent.ts> <case-id> <path>=<value>... [--as <person>]
+      Set answers as a person (values are JSON, else text). The agent can't change them, only ask to override.
+  preprocess override accept|decline <agent.ts> <override-id> [--as <person>]
+      Answer the agent's request to override a person's answer.
   preprocess memories <agent.ts> [--status proposed|approved|refused|removed]
       List the agent's memories.
   preprocess memory approve|refuse|remove <agent.ts> <memory-id> [--as <person>]
@@ -73,6 +77,23 @@ async function loadAgent(path: string | undefined): Promise<AgentDefinition<any,
   const agent = mod.default ?? mod.agent;
   if (!agent?.name) fail(`${path} must export an agent made with defineAgent as its default export`);
   return agent;
+}
+
+/** `path=value` pairs; a value is JSON when it parses, else text. */
+function assignments(pairs: readonly string[]): Record<string, unknown> {
+  if (pairs.length === 0) fail("Give at least one <path>=<value>");
+  const out: Record<string, unknown> = {};
+  for (const pair of pairs) {
+    const at = pair.indexOf("=");
+    if (at < 1) fail(`Expected <path>=<value>, got "${pair}"`);
+    const raw = pair.slice(at + 1);
+    let value: unknown = raw;
+    try {
+      value = JSON.parse(raw);
+    } catch {}
+    out[pair.slice(0, at)] = value;
+  }
+  return out;
 }
 
 function fail(message: string): never {
@@ -129,6 +150,12 @@ function print(event: CaseEvent): void {
       return console.log(`▸ calls ${short(event.to, 60)}: ${short(event.message, 200)}`);
     case "memory.proposed":
       return console.log(`▸ remembers: ${short(event.text, 200)} (${event.id})`);
+    case "answers.edited":
+      return console.log(`▸ ${event.by.id} set ${Object.entries(event.values).map(([p, v]) => `${p} = ${short(v, 80)}`).join(", ")}`);
+    case "override.requested":
+      return console.log(`▸ asks to override ${event.path} with ${short(event.value, 80)}: ${short(event.reason, 160)} (${event.id})`);
+    case "override.answered":
+      return console.log(`    override ${event.accept ? "accepted" : "declined"} by ${event.by.id}`);
     case "person.message":
       return console.log(`▸ ${event.by.id}: ${short(event.text, 200)}`);
     case "case.continued":
@@ -222,6 +249,12 @@ async function follow(core: ReturnType<typeof createCore>, id: string, agent: st
   };
   for (;;) {
     const view = await core.settled(id);
+    const override = view.overrides[0];
+    if (override) {
+      const accept = yes(await ask(`  Accept the override of ${override.path} with ${short(override.value, 80)}? [y/n] `));
+      await core.answerOverride(override.id, { by: person, accept });
+      continue;
+    }
     const pending = view.approvals[0];
     if (pending) {
       if (!(await core.mayApprove(person, agent, pending.approver))) {
@@ -247,7 +280,15 @@ async function follow(core: ReturnType<typeof createCore>, id: string, agent: st
       continue;
     }
     if (view.status === "waiting" && ["signoff", "stopped", "unfinished", "error", "reply"].includes(view.waiting?.reason ?? "")) {
-      const text = await ask(`  Message to the agent (empty to leave the case waiting): `);
+      const text = await ask(`  Message to the agent, or /edit <path>=<value> (empty to leave the case waiting): `);
+      if (text.startsWith("/edit ")) {
+        try {
+          await core.editAnswers(id, { by: person, values: assignments(text.slice(6).trim().split(/\s+(?=[\w.[\]]+=)/)) });
+        } catch (error) {
+          console.log(`  ${(error as Error).message}`);
+        }
+        continue;
+      }
       if (text) {
         await core.message(id, { by: person, text });
         continue;
@@ -321,6 +362,44 @@ if (command === "dev") {
     const when = new Date(r.updatedAt).toISOString().slice(0, 16).replace("T", " ");
     console.log(`${r.id}  ${r.agent.padEnd(16)} ${(r.status + (r.waiting ? ` (${r.waiting.reason})` : "")).padEnd(22)} ${when}  by ${r.startedBy}  ${short(r.metadata, 60)}`);
   }
+} else if (command === "edit") {
+  const agent = await loadAgent(args[0]);
+  const id = args[1] ?? fail("Name the case");
+  const core = createCore({ agents: [agent], plugs: await withConfig(args[0]) });
+  try {
+    await core.editAnswers(id, { by: person, values: assignments(args.slice(2)) });
+  } catch (error) {
+    fail((error as Error).message);
+  }
+  caseId = id;
+  const view = await core.getCase(id);
+  console.log(`Saved. Answers version ${view.answersVersion}.`);
+  for (const [p, s] of Object.entries(view.problems)) console.log(`  ${p}: ${s.message}`);
+  if (view.status !== "running") {
+    console.log(`Case ${id}: ${view.status}${view.waiting ? ` (${view.waiting.reason})` : ""}`);
+    await core.close();
+    process.exit(0);
+  }
+  let last = view.events.at(-1)?.entry ?? 0;
+  core.events(id, (e) => {
+    if (e.entry <= last) return;
+    last = e.entry;
+    print(e);
+  });
+  await follow(core, id, agent.name);
+  process.exit(0);
+} else if (command === "override") {
+  const [action, path, id] = args;
+  if (action !== "accept" && action !== "decline") fail("preprocess override accept|decline <agent.ts> <override-id>");
+  const agent = await loadAgent(path);
+  const core = createCore({ agents: [agent], plugs: await withConfig(path) });
+  try {
+    await core.answerOverride(id ?? fail("Name the override"), { by: person, accept: action === "accept" });
+  } catch (error) {
+    fail((error as Error).message);
+  }
+  console.log(`${action === "accept" ? "Accepted" : "Declined"} ${id}.`);
+  await core.close();
 } else if (command === "memories") {
   const agent = await loadAgent(args[0]);
   const core = createCore({ agents: [agent], plugs });
