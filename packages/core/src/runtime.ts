@@ -24,7 +24,7 @@ import { EventEntry, type CaseEvent, type Json, type RecordedEvent, type WaitRea
 import { ALWAYS_CONTINUE, type CaseFile, type Person, type Plugs, type Recipient, type Sandbox } from "./plugs.ts";
 import { declarations, fieldsOf, jsonSchema, nodeAt, patternOf, schema, type Node } from "./schema.ts";
 import { getAt, label, setAt, Validator, type Pass, type Status } from "./validation.ts";
-import { openIndex, queryCases, queryMemories, upsertCase, type CaseQuery, type CaseRow, type IndexTables, type Memory, type WaitingOn } from "./index-db.ts";
+import { openIndex, queryCases, queryMemories, upsertCase, type CaseQuery, type CaseRow, type IndexTables, type Memory, type TeamMessage, type WaitingOn } from "./index-db.ts";
 import type { Kysely } from "kysely";
 import { fingerprint } from "./version.ts";
 
@@ -256,8 +256,11 @@ export class Core {
     await live.driving;
   }
 
-  /** Writes to the agent. A stopped or waiting case picks up again; at the turn limit the message waits for a continue. */
-  async message(id: string, request: { by: Person; text: string }): Promise<void> {
+  /**
+   * Writes to the agent. A stopped or waiting case picks up again; at the turn limit the message waits for a continue.
+   * `mentions` are told through the notify plug.
+   */
+  async message(id: string, request: { by: Person; text: string; mentions?: readonly Recipient[] }): Promise<void> {
     id = await this.current(id);
     await this.mustWork(request.by, id);
     const view = await this.getCase(id);
@@ -265,6 +268,7 @@ export class Core {
     const live = await this.revive(id);
     if (!live) throw new Error(`Case ${id} can't run: ${(await this.getCase(id)).waiting?.detail ?? ""}`);
     await this.record(live, { type: "person.message", by: personJson(request.by), text: request.text });
+    for (const to of request.mentions ?? []) await this.plugs.notify?.notify({ caseId: caseOf(id), agent: view.agent, to, message: request.text, by: request.by, chat: "agent" });
     if (view.waiting?.reason === "turn_limit") {
       if (!live.driving) await this.release(live, { keepSandbox: true });
       return;
@@ -399,6 +403,36 @@ export class Core {
     if (approver.kind === "anyone") return people.canWork(person, agent);
     if (approver.kind === "manager") return people.isManager(person, agent);
     return people.isMember(approver.name, person, agent);
+  }
+
+  /**
+   * Posts to the case's team chat: for the people on the case, never shown to the agent. It spans attempts and stays
+   * open on a finished case. `mentions` are told through the notify plug.
+   */
+  async postTeamMessage(id: string, request: { by: Person; text: string; mentions?: readonly Recipient[] }): Promise<TeamMessage> {
+    id = await this.current(id);
+    await this.mustWork(request.by, id);
+    const db = await this.index();
+    if (!db) throw new Error("The team chat needs the sql plug");
+    if (!request.text.trim()) throw new Error("The message is empty");
+    const view = await this.getCase(id);
+    const message: TeamMessage = { id: crypto.randomUUID(), by: personJson(request.by), text: request.text, mentions: request.mentions ?? [], at: Date.now() };
+    await db
+      .insertInto("team_messages")
+      .values({ id: message.id, case_id: view.id, by_id: request.by.id, by_name: request.by.name ?? null, text: message.text, mentions: JSON.stringify(message.mentions), at: message.at })
+      .execute();
+    for (const to of message.mentions) await this.plugs.notify?.notify({ caseId: view.id, agent: view.agent, to, message: message.text, by: request.by, chat: "team" });
+    return message;
+  }
+
+  /** The case's team chat, oldest first. */
+  async teamChat(id: string, request: { by: Person }): Promise<TeamMessage[]> {
+    id = await this.current(id);
+    await this.mustWork(request.by, id);
+    const db = await this.index();
+    if (!db) throw new Error("The team chat needs the sql plug");
+    const rows = await db.selectFrom("team_messages").selectAll().where("case_id", "=", caseOf(id)).orderBy("at", "asc").execute();
+    return rows.map((r) => ({ id: r.id, by: r.by_name ? { id: r.by_id, name: r.by_name } : { id: r.by_id }, text: r.text, mentions: JSON.parse(r.mentions) as Recipient[], at: Number(r.at) }));
   }
 
   /** Lists an agent's memories, oldest first. */

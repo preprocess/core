@@ -22,6 +22,16 @@ export interface IndexTables {
     search: string;
   };
   case_metadata: { case_id: string; key: string; value: string };
+  team_messages: {
+    id: string;
+    case_id: string;
+    by_id: string;
+    by_name: string | null;
+    text: string;
+    /** JSON list of Recipients. */
+    mentions: string;
+    at: number;
+  };
   memories: {
     id: string;
     agent: string;
@@ -84,6 +94,21 @@ const migrations: Record<string, Migration> = {
         .addColumn("decided_at", "bigint")
         .execute();
       await db.schema.createIndex("memories_agent_status").on("memories").columns(["agent", "status"]).execute();
+    },
+  },
+  "003_team_chat": {
+    async up(db: Kysely<any>) {
+      await db.schema
+        .createTable("team_messages")
+        .addColumn("id", "text", (c) => c.primaryKey())
+        .addColumn("case_id", "text", (c) => c.notNull())
+        .addColumn("by_id", "text", (c) => c.notNull())
+        .addColumn("by_name", "text")
+        .addColumn("text", "text", (c) => c.notNull())
+        .addColumn("mentions", "text", (c) => c.notNull())
+        .addColumn("at", "bigint", (c) => c.notNull())
+        .execute();
+      await db.schema.createIndex("team_messages_case").on("team_messages").columns(["case_id", "at"]).execute();
     },
   },
 };
@@ -215,4 +240,12 @@ export async function queryMemories(db: Kysely<IndexTables>, agent: string, stat
     ...(r.decided_by ? { decidedBy: r.decided_by } : {}),
     ...(r.decided_at ? { decidedAt: Number(r.decided_at) } : {}),
   }));
+}
+
+export interface TeamMessage {
+  readonly id: string;
+  readonly by: { readonly id: string; readonly name?: string };
+  readonly text: string;
+  readonly mentions: readonly Recipient[];
+  readonly at: number;
 }
