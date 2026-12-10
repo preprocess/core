@@ -90,7 +90,7 @@ describe("parallel lookups", () => {
     const view = await core.settled(id);
     const lookups = view.events.filter((e) => e.type === "lookup") as { ref: string; file: string }[];
     expect(new Set(lookups.map((l) => l.ref)).size).toBe(3);
-    for (const l of lookups) JSON.parse(new TextDecoder().decode(await plugs.files.get(id, l.ref)));
+    for (const l of lookups) JSON.parse(new TextDecoder().decode(await plugs.files.get(`${id}.1`, l.ref)));
     expect(view.status).toBe("finished");
     const reader = createCore({ agents: [agent([])], plugs });
     await reader.message(id, { by: { id: "chip" }, text: "x" }).catch((e) => {

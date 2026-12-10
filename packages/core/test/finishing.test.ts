@@ -84,6 +84,7 @@ describe("finishing", () => {
     const { id } = await core.startCase({ agent: "fin", by: { id: "sam" } });
     await new Promise((r) => setTimeout(r, 50));
     const stopping = core.stop(id, { by: { id: "sam" } });
+    await new Promise((r) => setTimeout(r, 20));
     release();
     await stopping;
     let view = await core.getCase(id);
