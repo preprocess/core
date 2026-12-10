@@ -1,0 +1,9 @@
+AMTRAK  e-Ticket Receipt
+Reservation 4F2C91        Issued 2026-11-05
+
+Passenger: JONAS WEBER
+  Pacific Surfliner 579   San Diego -> Los Angeles   05 NOV 2026   Coach
+  Fare                                   USD 38.00
+  Taxes and fees                          USD 4.00
+  ----------------------------------------------
+  Total charged (VISA ****1188)          USD 42.00

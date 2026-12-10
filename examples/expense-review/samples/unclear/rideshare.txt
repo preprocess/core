@@ -1,0 +1,9 @@
+Lyft ride receipt
+Wed, Nov 25, 2026
+
+Pickup  Lucca Osteria, Valencia St (00:12)
+Dropoff 2200 Mission St (00:21)
+
+Ride fare      $14.20
+Tip             $3.00
+Total          $17.20     Visa ****3310
