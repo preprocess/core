@@ -70,3 +70,31 @@ describe("lookups", () => {
     expect(searches).toEqual([{ name: "Acme", region: null }, { name: "Acme", region: "north" }]);
   });
 });
+
+describe("parallel lookups", () => {
+  it("keeps each lookup's results apart when the model runs several at once", async () => {
+    const { faux, plugs } = setup();
+    const { fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-ai/providers/faux");
+    const core = createCore({ agents: [agent([])], plugs });
+    faux.setResponses([
+      writeAnswers({ region: "north", customer: null, ticket: null }),
+      fauxAssistantMessage(
+        [fauxToolCall("lookup", { field: "customer", name: "Acme" }), fauxToolCall("lookup", { field: "customer", name: "Globex" }), fauxToolCall("lookup", { field: "customer", name: "Two" })],
+        { stopReason: "toolUse" },
+      ),
+      call("createTicket", { title: "x" }),
+      writeAnswers({ region: "north", customer: "C-3", ticket: "T-7" }),
+      say("Done."),
+    ]);
+    const { id } = await core.startCase({ agent: "lookups", by: { id: "chip" } });
+    const view = await core.settled(id);
+    const lookups = view.events.filter((e) => e.type === "lookup") as { ref: string; file: string }[];
+    expect(new Set(lookups.map((l) => l.ref)).size).toBe(3);
+    for (const l of lookups) JSON.parse(new TextDecoder().decode(await plugs.files.get(id, l.ref)));
+    expect(view.status).toBe("finished");
+    const reader = createCore({ agents: [agent([])], plugs });
+    await reader.message(id, { by: { id: "chip" }, text: "x" }).catch((e) => {
+      if (/JSON/.test(String(e))) throw e;
+    });
+  });
+});
