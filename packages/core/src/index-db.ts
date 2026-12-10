@@ -118,7 +118,7 @@ export interface CaseQuery {
   readonly status?: string;
   readonly waitingReason?: string;
   readonly startedBy?: string;
-  /** Metadata fields that must equal these values. */
+  /** Metadata fields that must equal these values. A number or boolean also matches the same text, so 42 finds "42". */
   readonly metadata?: Record<string, string | number | boolean>;
   /** Text that must appear in the metadata or answers. */
   readonly text?: string;
@@ -137,7 +137,7 @@ export async function queryCases(db: Kysely<IndexTables>, q: CaseQuery): Promise
   if (q.before !== undefined) query = query.where("cases.updated_at", "<", q.before);
   for (const [key, value] of Object.entries(q.metadata ?? {})) {
     query = query.where(({ exists, selectFrom }) =>
-      exists(selectFrom("case_metadata").select("case_metadata.case_id").whereRef("case_metadata.case_id", "=", "cases.id").where("case_metadata.key", "=", key).where("case_metadata.value", "=", JSON.stringify(value))),
+      exists(selectFrom("case_metadata").select("case_metadata.case_id").whereRef("case_metadata.case_id", "=", "cases.id").where("case_metadata.key", "=", key).where("case_metadata.value", "in", [...new Set([JSON.stringify(value), JSON.stringify(String(value))])])),
     );
   }
   const rows = await query.orderBy("cases.updated_at", "desc").limit(q.limit ?? 50).execute();

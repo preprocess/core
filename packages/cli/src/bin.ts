@@ -16,6 +16,8 @@ const HELP = `preprocess: run agents on your machine
       Pick up a case: one whose process stopped, or one waiting for an approval, a sign-off, a continue or a message.
   preprocess list [--agent <name>] [--status <status>] [--waiting-on <person>] [--text <words>] [--meta key=value]...
       List cases, newest activity first.
+  preprocess reindex
+      Rebuild the case list from every case's record.
   preprocess show <case-id> [--full]
       Print a case's record. --full prints everything the agent saw: prompts, messages, tool calls and full results.
 
@@ -313,6 +315,8 @@ if (command === "dev") {
     const when = new Date(r.updatedAt).toISOString().slice(0, 16).replace("T", " ");
     console.log(`${r.id}  ${r.agent.padEnd(16)} ${(r.status + (r.waiting ? ` (${r.waiting.reason})` : "")).padEnd(22)} ${when}  by ${r.startedBy}  ${short(r.metadata, 60)}`);
   }
+} else if (command === "reindex") {
+  console.log(`Indexed ${await createCore({ agents: [], plugs }).reindex()} cases.`);
 } else if (command === "show") {
   const id = args[0] ?? fail("Name the case");
   caseId = id;

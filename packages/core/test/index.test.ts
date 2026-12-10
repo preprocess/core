@@ -35,6 +35,7 @@ describe("the case index", () => {
     expect((await core.listCases({ status: "finished" })).map((r) => r.id)).toEqual([a.id]);
     expect((await core.listCases({ metadata: { region: "south" } })).map((r) => r.id).sort()).toEqual([b.id, c.id].sort());
     expect((await core.listCases({ metadata: { priority: 2 } })).map((r) => r.id)).toEqual([b.id]);
+    expect((await core.listCases({ metadata: { region: "south", priority: 3 } })).map((r) => r.id)).toEqual([c.id]);
     expect((await core.listCases({ text: "SMALL one" })).map((r) => r.id)).toEqual([a.id]);
     expect((await core.listCases({ startedBy: "dana" })).map((r) => r.id)).toEqual([c.id]);
 
@@ -56,5 +57,17 @@ describe("the case index", () => {
     expect(await fresh.listCases()).toEqual([]);
     expect(await fresh.reindex()).toBe(1);
     expect((await fresh.listCases()).map((r) => r.id)).toEqual([id]);
+  });
+});
+
+describe("metadata filters", () => {
+  it("matches a number against metadata stored as text", async () => {
+    const { faux, plugs } = setup();
+    const textAgent = defineAgent({ name: "t", model: "faux/m", instructions: "W", completion: () => automatic(), metadata: { customerId: schema.text() }, answers: schema.group({ result: schema.text() }) });
+    const core = createCore({ agents: [textAgent], plugs });
+    faux.setResponses([writeAnswers({ result: "x" }), say("Done.")]);
+    const { id } = await core.startCase({ agent: "t", metadata: { customerId: "42" }, by: { id: "sam" } });
+    await core.settled(id);
+    expect((await core.listCases({ metadata: { customerId: 42 } })).map((r) => r.id)).toEqual([id]);
   });
 });
