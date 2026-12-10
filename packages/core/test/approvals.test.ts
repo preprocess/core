@@ -87,3 +87,25 @@ describe("approvals", () => {
     await expect(core.startCase({ agent: "credits", by: { id: "eve" } })).rejects.toThrow(/can't work/);
   });
 });
+
+describe("reading a case another process runs", () => {
+  it("shows a case while another Core is running it", async () => {
+    const { faux, plugs } = setup();
+    const core1 = createCore({ agents: [agent([])], plugs: { ...plugs, people } });
+    faux.setResponses([call("issueCredit", { amount: 900 }), writeAnswers({ result: "done" }), say("Done.")]);
+    const { id } = await core1.startCase({ agent: "credits", by: { id: "sam" } });
+    await core1.settled(id);
+    const reader = createCore({ agents: [], plugs: { ...plugs, people } });
+    const view = await reader.getCase(id);
+    expect(view.waiting?.reason).toBe("approval");
+    expect((await reader.entries(id)).length).toBeGreaterThan(0);
+    await core1.close();
+  });
+
+  it("says a case doesn't exist instead of creating it", async () => {
+    const { plugs } = setup();
+    const reader = createCore({ agents: [], plugs });
+    await expect(reader.getCase("c_missing-wal")).rejects.toThrow("No case c_missing-wal");
+    expect(await plugs.storage.list()).toEqual([]);
+  });
+});
