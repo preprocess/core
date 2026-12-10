@@ -24,6 +24,8 @@ import { EventEntry, type CaseEvent, type Json, type RecordedEvent, type WaitRea
 import { ALWAYS_CONTINUE, type CaseFile, type Person, type Plugs, type Recipient, type Sandbox } from "./plugs.ts";
 import { declarations, fieldsOf, jsonSchema, nodeAt, patternOf, schema, type Node } from "./schema.ts";
 import { getAt, label, Validator, type Pass, type Status } from "./validation.ts";
+import { openIndex, queryCases, upsertCase, type CaseQuery, type CaseRow, type IndexTables, type WaitingOn } from "./index-db.ts";
+import type { Kysely } from "kysely";
 import { fingerprint } from "./version.ts";
 
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -502,11 +504,85 @@ export class Core {
 
   private async pumpOnce(live: LiveCase): Promise<void> {
     const page = await live.conversation.entries({ minEntryId: (live.lastEntry + 1) as never, order: "ascending" }, 500, undefined, ctx);
+    let recorded = false;
     for (const entry of page.items) {
       live.lastEntry = Math.max(live.lastEntry, Number(entry.id));
+      if (EventEntry.is(entry)) recorded = true;
       const event = toEvent(entry, () => ++live.turns);
       if (event) for (const l of this.listeners.get(live.id) ?? []) l(event);
     }
+    if (recorded) await this.indexCase(buildView(live.id, await allEntries(live.conversation)));
+  }
+
+  /** Writes the case's row in the case index, when there is one. */
+  private async indexCase(view: CaseView): Promise<void> {
+    const db = await this.index();
+    if (!db) return;
+    const started = view.events.find((e) => e.type === "case.started") as Extract<CaseEvent, { type: "case.started" }>;
+    const waitingOn: WaitingOn[] = [];
+    if (view.waiting?.reason === "approval") for (const a of view.approvals) waitingOn.push(a.approver);
+    if (view.waiting?.reason === "signoff") {
+      const s = view.events.findLast((e) => e.type === "signoff.requested") as Extract<CaseEvent, { type: "signoff.requested" }> | undefined;
+      if (s) waitingOn.push(s.approver);
+    }
+    if (view.waiting?.reason === "reply") {
+      const last = view.events.findLastIndex((e) => e.type === "person.message");
+      for (const c of view.events.slice(last + 1)) if (c.type === "person.called") waitingOn.push(c.to as Recipient);
+    }
+    if (["stopped", "unfinished", "turn_limit", "error"].includes(view.waiting?.reason ?? "")) waitingOn.push({ kind: "anyone" });
+    const now = Date.now();
+    await upsertCase(db, {
+      id: view.id,
+      agent: view.agent,
+      status: view.status,
+      ...(view.waiting ? { waiting: view.waiting } : {}),
+      waitingOn,
+      startedBy: started.by.id,
+      startedAt: now,
+      updatedAt: now,
+      metadata: started.metadata,
+      answers: view.answers,
+      answersVersion: view.answersVersion,
+    });
+  }
+
+  private indexDb?: Promise<Kysely<IndexTables> | undefined>;
+  private index(): Promise<Kysely<IndexTables> | undefined> {
+    return (this.indexDb ??= this.plugs.sql ? openIndex(this.plugs.sql) : Promise.resolve(undefined));
+  }
+
+  /**
+   * Lists cases from the case index, newest activity first. `waitingOn` keeps the cases waiting on that person: an
+   * approval or sign-off they may give, or a call to them or a group they're in.
+   */
+  async listCases(query: CaseQuery & { readonly waitingOn?: Person } = {}): Promise<CaseRow[]> {
+    const db = await this.index();
+    if (!db) throw new Error("Listing cases needs the sql plug");
+    const { waitingOn, ...q } = query;
+    if (!waitingOn) return queryCases(db, q);
+    const rows = await queryCases(db, { ...q, status: "waiting", limit: Math.max(q.limit ?? 50, 500) });
+    const out: CaseRow[] = [];
+    for (const row of rows) {
+      for (const w of row.waitingOn) {
+        const mine =
+          w.kind === "person"
+            ? w.id === waitingOn.id
+            : await this.mayApprove(waitingOn, row.agent, w.kind === "group" ? { kind: "group", name: w.name } : w);
+        if (mine) {
+          out.push(row);
+          break;
+        }
+      }
+      if (out.length >= (q.limit ?? 50)) break;
+    }
+    return out;
+  }
+
+  /** Rebuilds the case index from every case's record. */
+  async reindex(): Promise<number> {
+    const ids = await this.plugs.storage.list();
+    for (const id of ids) await this.indexCase(await this.getCase(id));
+    return ids.length;
   }
 
   private async record(live: LiveCase, event: RecordedEvent, commit?: CommitFn): Promise<void> {

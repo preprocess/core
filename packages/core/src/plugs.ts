@@ -2,6 +2,7 @@ import type { Models } from "@earendil-works/pi-ai/models";
 import type { Storage } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
+import type { Dialect } from "kysely";
 import type { Network, SandboxSize } from "./agent.ts";
 
 /** The person acting, as identified by the host. The core does no sign-in. */
@@ -104,6 +105,8 @@ export interface Plugs {
   readonly notify?: NotifyPlug;
   /** Where code mode scripts run. Without it, there is no code mode. */
   readonly codemode?: CodemodeSandboxBase;
+  /** The database for what spans cases (the case index): a Kysely dialect for SQLite, Postgres or D1. Without it, cases can't be listed. */
+  readonly sql?: Dialect;
 }
 
 export const ALWAYS_CONTINUE: ContinuePlug = { check: async () => ({ ok: true }) };

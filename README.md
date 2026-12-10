@@ -18,7 +18,7 @@ Use another model with `PREPROCESS_MODEL`, for example `PREPROCESS_MODEL=openai/
 
 The agent runs in a [Gondolin](https://github.com/earendil-works/gondolin) micro-VM (its commands and its file tools alike), which needs QEMU: `brew install qemu` on macOS, `apt install qemu-utils qemu-system` on Debian or Ubuntu. Without it a case refuses to start and says so. To run tools straight on your machine instead, unisolated, add `--sandbox bare`.
 
-Stop with Ctrl-C at any point and pick the case up again with `pnpm preprocess resume examples/invoice-check/agent.ts <case-id>`. Read any case's record with `pnpm preprocess show <case-id>`; add `--full` to see everything the agent saw. A finished case keeps its whole folder under `.preprocess/files/<case-id>`.
+Stop with Ctrl-C at any point and pick the case up again with `pnpm preprocess resume examples/invoice-check/agent.ts <case-id>`. List cases with `pnpm preprocess list` (filters: `--status`, `--agent`, `--waiting-on <person>`, `--text`, `--meta key=value`). Read any case's record with `pnpm preprocess show <case-id>`; add `--full` to see everything the agent saw. A finished case keeps its whole folder under `.preprocess/files/<case-id>`.
 
 ## Writing an agent
 
@@ -96,6 +96,7 @@ import { localPlugs } from "@preprocess/core/node";
 const core = createCore({ agents: [invoiceCheck], plugs: localPlugs() });
 const { id } = await core.startCase({ agent: "invoice-check", metadata: { customerId: "42" }, files, by: { id: "chip" } });
 core.events(id, (event) => console.log(event));
+const waiting = await core.listCases({ waitingOn: { id: "chip" } });   // the inbox: approvals, sign-offs and calls for chip
 const view = await core.settled(id);   // finished, failed, or waiting for a person: an approval, a sign-off, a continue or a message
 if (view.waiting?.reason === "signoff") await core.signOff(id, { by: { id: "chip" }, answersVersion: view.answersVersion });
 ```
@@ -115,6 +116,7 @@ One process may run a case at a time. With one server that's automatic; with sev
 | Models | [pi-ai](https://github.com/earendil-works/pi) providers, keys from the environment |
 | May it continue | Always |
 | People and groups | `preprocess.config.ts` |
+| SQL: the case index, for listing and searching cases | One SQLite file (`sqliteDatabase`); any Kysely dialect works, such as Postgres or D1 |
 | Notify | None: calls are recorded, and `preprocess dev` prints them |
 | Code mode | pi-codemode's `CodemodeSandbox`, a worker thread |
 

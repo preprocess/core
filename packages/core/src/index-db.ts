@@ -1,0 +1,159 @@
+import { Kysely, sql, type Dialect } from "kysely";
+import { Migrator, type Migration } from "kysely/migration";
+import type { Approver } from "./agent.ts";
+import type { Recipient } from "./plugs.ts";
+
+/** The cross-case tables the core owns. */
+export interface IndexTables {
+  cases: {
+    id: string;
+    agent: string;
+    status: string;
+    waiting_reason: string | null;
+    waiting_detail: string | null;
+    /** JSON: who the case waits on — approvers of pending approvals and sign-off, recipients of open calls. */
+    waiting_on: string;
+    started_by: string;
+    started_at: number;
+    updated_at: number;
+    answers: string;
+    answers_version: number;
+    /** Lower-cased text for search: metadata and answers. */
+    search: string;
+  };
+  case_metadata: { case_id: string; key: string; value: string };
+}
+
+export type WaitingOn = Approver | Recipient;
+
+const migrations: Record<string, Migration> = {
+  "001_cases": {
+    async up(db: Kysely<any>) {
+      await db.schema
+        .createTable("cases")
+        .addColumn("id", "text", (c) => c.primaryKey())
+        .addColumn("agent", "text", (c) => c.notNull())
+        .addColumn("status", "text", (c) => c.notNull())
+        .addColumn("waiting_reason", "text")
+        .addColumn("waiting_detail", "text")
+        .addColumn("waiting_on", "text", (c) => c.notNull())
+        .addColumn("started_by", "text", (c) => c.notNull())
+        .addColumn("started_at", "bigint", (c) => c.notNull())
+        .addColumn("updated_at", "bigint", (c) => c.notNull())
+        .addColumn("answers", "text", (c) => c.notNull())
+        .addColumn("answers_version", "integer", (c) => c.notNull())
+        .addColumn("search", "text", (c) => c.notNull())
+        .execute();
+      await db.schema.createIndex("cases_agent_status").on("cases").columns(["agent", "status"]).execute();
+      await db.schema.createIndex("cases_updated").on("cases").column("updated_at").execute();
+      await db.schema
+        .createTable("case_metadata")
+        .addColumn("case_id", "text", (c) => c.notNull())
+        .addColumn("key", "text", (c) => c.notNull())
+        .addColumn("value", "text", (c) => c.notNull())
+        .addPrimaryKeyConstraint("case_metadata_pk", ["case_id", "key"])
+        .execute();
+      await db.schema.createIndex("case_metadata_kv").on("case_metadata").columns(["key", "value"]).execute();
+    },
+  },
+};
+
+/** Opens the index on a dialect and brings its tables up to date. */
+export async function openIndex(dialect: Dialect): Promise<Kysely<IndexTables>> {
+  const db = new Kysely<IndexTables>({ dialect });
+  const migrator = new Migrator({
+    db,
+    provider: { getMigrations: async () => migrations },
+    migrationTableName: "preprocess_migrations",
+    migrationLockTableName: "preprocess_migrations_lock",
+  });
+  const { error } = await migrator.migrateToLatest();
+  if (error) throw error;
+  return db;
+}
+
+export interface CaseRow {
+  readonly id: string;
+  readonly agent: string;
+  readonly status: string;
+  readonly waiting?: { readonly reason: string; readonly detail?: string };
+  readonly waitingOn: readonly WaitingOn[];
+  readonly startedBy: string;
+  readonly startedAt: number;
+  readonly updatedAt: number;
+  readonly metadata: Record<string, unknown>;
+  readonly answers: Record<string, unknown>;
+  readonly answersVersion: number;
+}
+
+export async function upsertCase(db: Kysely<IndexTables>, row: CaseRow): Promise<void> {
+  const values = {
+    id: row.id,
+    agent: row.agent,
+    status: row.status,
+    waiting_reason: row.waiting?.reason ?? null,
+    waiting_detail: row.waiting?.detail ?? null,
+    waiting_on: JSON.stringify(row.waitingOn),
+    started_by: row.startedBy,
+    started_at: row.startedAt,
+    updated_at: row.updatedAt,
+    answers: JSON.stringify(row.answers),
+    answers_version: row.answersVersion,
+    search: `${JSON.stringify(row.metadata)} ${JSON.stringify(row.answers)}`.toLowerCase(),
+  };
+  await db.transaction().execute(async (tx) => {
+    await tx
+      .insertInto("cases")
+      .values(values)
+      .onConflict((oc) => oc.column("id").doUpdateSet({ ...values, started_at: sql`cases.started_at` as never }))
+      .execute();
+    await tx.deleteFrom("case_metadata").where("case_id", "=", row.id).execute();
+    const meta = Object.entries(row.metadata).filter(([, v]) => v !== null && typeof v !== "object");
+    if (meta.length > 0) await tx.insertInto("case_metadata").values(meta.map(([key, v]) => ({ case_id: row.id, key, value: JSON.stringify(v) }))).execute();
+  });
+}
+
+export interface CaseQuery {
+  readonly agent?: string;
+  readonly status?: string;
+  readonly waitingReason?: string;
+  readonly startedBy?: string;
+  /** Metadata fields that must equal these values. */
+  readonly metadata?: Record<string, string | number | boolean>;
+  /** Text that must appear in the metadata or answers. */
+  readonly text?: string;
+  readonly limit?: number;
+  /** `updatedAt` of the last row of the previous page. */
+  readonly before?: number;
+}
+
+export async function queryCases(db: Kysely<IndexTables>, q: CaseQuery): Promise<CaseRow[]> {
+  let query = db.selectFrom("cases").selectAll("cases");
+  if (q.agent) query = query.where("cases.agent", "=", q.agent);
+  if (q.status) query = query.where("cases.status", "=", q.status);
+  if (q.waitingReason) query = query.where("cases.waiting_reason", "=", q.waitingReason);
+  if (q.startedBy) query = query.where("cases.started_by", "=", q.startedBy);
+  if (q.text) query = query.where("cases.search", "like", `%${q.text.toLowerCase().replace(/[%_]/g, "")}%`);
+  if (q.before !== undefined) query = query.where("cases.updated_at", "<", q.before);
+  for (const [key, value] of Object.entries(q.metadata ?? {})) {
+    query = query.where(({ exists, selectFrom }) =>
+      exists(selectFrom("case_metadata").select("case_metadata.case_id").whereRef("case_metadata.case_id", "=", "cases.id").where("case_metadata.key", "=", key).where("case_metadata.value", "=", JSON.stringify(value))),
+    );
+  }
+  const rows = await query.orderBy("cases.updated_at", "desc").limit(q.limit ?? 50).execute();
+  const ids = rows.map((r) => r.id);
+  const meta = ids.length ? await db.selectFrom("case_metadata").selectAll().where("case_id", "in", ids).execute() : [];
+  return rows.map((r) => ({
+    id: r.id,
+    agent: r.agent,
+    status: r.status,
+    ...(r.waiting_reason ? { waiting: { reason: r.waiting_reason, ...(r.waiting_detail ? { detail: r.waiting_detail } : {}) } } : {}),
+    waitingOn: JSON.parse(r.waiting_on),
+    startedBy: r.started_by,
+    startedAt: Number(r.started_at),
+    updatedAt: Number(r.updated_at),
+    metadata: Object.fromEntries(meta.filter((m) => m.case_id === r.id).map((m) => [m.key, JSON.parse(m.value)])),
+    answers: JSON.parse(r.answers),
+    answersVersion: Number(r.answers_version),
+  }));
+}

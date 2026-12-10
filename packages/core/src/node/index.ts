@@ -18,6 +18,8 @@ import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SANDBOX_SIZES, type Network, type Skill } from "../agent.ts";
 import { vmEnv } from "./vm-env.ts";
+import { SqliteDialect, type Dialect } from "kysely";
+import { DatabaseSync } from "node:sqlite";
 import type { FilesPlug, Plugs, Sandbox, SandboxPlug, SandboxSpec, SecretsPlug, StoragePlug } from "../plugs.ts";
 
 /** One SQLite file per case under `dir`. */
@@ -158,6 +160,29 @@ export function gondolinSandbox(dir: string): SandboxPlug {
   };
 }
 
+/** A SQLite file for the sql plug, through Node's built-in SQLite. */
+export function sqliteDatabase(path: string): Dialect {
+  return new SqliteDialect({
+    database: async () => {
+      await mkdir(dirname(path), { recursive: true });
+      const db = new DatabaseSync(path);
+      db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+      return {
+        close: () => db.close(),
+        prepare: (sqlText: string) => {
+          const st = db.prepare(sqlText);
+          return {
+            reader: st.columns().length > 0,
+            all: (params: readonly unknown[]) => st.all(...(params as never[])),
+            run: (params: readonly unknown[]) => st.run(...(params as never[])) as { changes: number | bigint; lastInsertRowid: number | bigint },
+            iterate: (params: readonly unknown[]) => st.iterate(...(params as never[])) as IterableIterator<unknown>,
+          };
+        },
+      };
+    },
+  });
+}
+
 /** The local defaults: everything under `dir` (by default `.preprocess` in the current folder). */
 export function localPlugs(options: { dir?: string; sandbox?: "gondolin" | "bare"; models?: MutableModels } = {}): Plugs {
   const dir = resolve(options.dir ?? ".preprocess");
@@ -168,6 +193,7 @@ export function localPlugs(options: { dir?: string; sandbox?: "gondolin" | "bare
     sandbox: (options.sandbox ?? "gondolin") === "gondolin" ? gondolinSandbox(join(dir, "sandboxes")) : bareSandbox(join(dir, "sandboxes")),
     models: options.models ?? envModels(),
     codemode: new CodemodeSandbox(),
+    sql: sqliteDatabase(join(dir, "index.sqlite")),
   };
 }
 
