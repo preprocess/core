@@ -1,0 +1,17 @@
+import { buildAssets, getDefaultBuildConfig, VM } from "@earendil-works/gondolin";
+import { execSync } from "node:child_process";
+const t = Date.now();
+const log = (m) => console.log(`[${((Date.now() - t) / 1000).toFixed(1)}s] ${m}`);
+execSync(`printf 'FROM python:3.12-slim\\n' | docker build -q -t dbg:1 -f - $(mktemp -d)`, { stdio: "inherit" });
+log("docker built");
+const c = getDefaultBuildConfig();
+delete c.alpine.rootfsPackages;
+c.oci = { image: "dbg:1", pullPolicy: "never" };
+await buildAssets(c, { outputDir: "/tmp/dbgimg", verbose: true });
+log("assets built");
+const vm = await VM.create({ sandbox: { imagePath: "/tmp/dbgimg" } });
+log("vm created");
+const r = await vm.exec(["sh", "-lc", "head -1 /etc/os-release"]);
+log(`exec: ${r.stdout}`);
+await vm.close();
+log("closed");
