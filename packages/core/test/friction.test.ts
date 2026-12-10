@@ -45,7 +45,7 @@ describe("calls", () => {
 });
 
 describe("binary files", () => {
-  it("tells the agent how to read a PDF instead of sending raw bytes", async () => {
+  it("tells the agent a file is a PDF instead of sending raw bytes", async () => {
     const { faux, plugs } = setup();
     const core = createCore({ agents: [agent], plugs });
     faux.setResponses([call("read", { path: "input/receipt.pdf" }), writeAnswers({ result: "ok" }), say("Done.")]);
@@ -54,6 +54,6 @@ describe("binary files", () => {
     const view = await core.settled(id);
     const read = view.events.find((e) => e.type === "tool.result" && e.name === "read") as { isError: boolean; text: string };
     expect(read.isError).toBe(true);
-    expect(read.text).toContain("pdftotext input/receipt.pdf -");
+    expect(read.text).toContain("input/receipt.pdf is a PDF; read only handles text files and images.");
   });
 });
