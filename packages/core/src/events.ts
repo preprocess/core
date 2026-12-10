@@ -6,7 +6,7 @@ type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 /** Events the core writes into a case's record, next to pi-durable's own transcript entries. */
 export type RecordedEvent =
-  | { type: "case.started"; agent: string; version: string; metadata: Record<string, Json>; files: string[]; by: { id: string; name?: string } }
+  | { type: "case.started"; agent: string; version: string; environment: string; metadata: Record<string, Json>; files: string[]; prepared: string[]; by: { id: string; name?: string } }
   | { type: "answers.validated"; version: number; answers: Record<string, Json>; statuses: Record<string, Status>; found: Record<string, Json> }
   | { type: "lookup"; field: string; input: Record<string, Json>; file: string; count: number; ref: string }
   | { type: "tool.produced"; tool: string; value: Json }

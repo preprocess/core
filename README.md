@@ -68,6 +68,8 @@ Fields: `group`, `list`, `text`, `number`, `boolean`, `date`, `file`, `formatted
 
 - **`approval`** on a tool is `anyone()`, `manager()` or `group("name")`, or a function of the call's input and the answers that returns one or nothing. The call waits, with its exact arguments, until someone allowed approves or refuses it (`core.answerApproval`); a refused call doesn't run and the agent is told who refused. Waiting survives restarts. In `preprocess dev` the terminal asks.
 
+- **`prepare`** loads data every case needs before the agent's first turn: `prepare: async ({ metadata }, ctx) => ({ "contract.json": await crm.contract(metadata.customerId) })`. Each entry becomes a read-only file in `case/data/` (text and bytes as they are, anything else as JSON). If it throws, the case doesn't start.
+- **`environment`** on `startCase` says where a case runs (default `development`; `preprocess dev --env production`). It's recorded and you can filter by it.
 - **`completion`** decides how a case finishes, from its answers: `automatic()`, or `signOff(anyone() | manager() | group("name"))`. Without one, anyone who works the case signs off. A sign-off names the answers version the person looked at and is refused if the answers changed since.
 - **`turnLimit`** is `{ turns: 50 }` by default. Add `continue: { adds: 20 }` to let a person extend a run that reaches it; without that, the case fails at the limit.
 - A host can `stop` a run, `message` the agent (which picks a stopped or waiting case up again), `continue` past the turn limit, `answerApproval` and `signOff`. `preprocess dev` asks for each in the terminal.

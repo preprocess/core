@@ -71,6 +71,11 @@ export interface AgentDefinition<A extends AnswersOf<M> = AnswersOf<any>, M exte
   /** The answer's schema: a `schema.group`, or a function of the metadata that returns one. */
   readonly answers?: A;
   readonly tools?: Record<string, ToolDefinition<any, any>>;
+  /**
+   * Loads data every case needs before the agent's first turn. Each entry becomes a read-only file in case/data/: text
+   * and bytes as they are, anything else as JSON. If it throws, the case doesn't start.
+   */
+  readonly prepare?: (input: { metadata: Values<M> }, ctx: ToolContext) => Record<string, unknown> | Promise<Record<string, unknown>>;
   /** Who finishes the case. Without one, anyone who can work the case signs off. */
   readonly completion?: (input: { answers: RuleOf<A>; metadata: Values<M> }) => Completion;
   /** Turns one run may take (default 50). With `continue`, a person can let a run go on by `adds` turns at a time; without it, a run that reaches the limit fails the case. */

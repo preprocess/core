@@ -8,6 +8,7 @@ export interface IndexTables {
   cases: {
     id: string;
     agent: string;
+    environment: string;
     status: string;
     waiting_reason: string | null;
     waiting_detail: string | null;
@@ -27,6 +28,11 @@ export interface IndexTables {
 export type WaitingOn = Approver | Recipient;
 
 const migrations: Record<string, Migration> = {
+  "002_environment": {
+    async up(db: Kysely<any>) {
+      await db.schema.alterTable("cases").addColumn("environment", "text", (c) => c.notNull().defaultTo("development")).execute();
+    },
+  },
   "001_cases": {
     async up(db: Kysely<any>) {
       await db.schema
@@ -75,6 +81,7 @@ export async function openIndex(dialect: Dialect): Promise<Kysely<IndexTables>> 
 export interface CaseRow {
   readonly id: string;
   readonly agent: string;
+  readonly environment: string;
   readonly status: string;
   readonly waiting?: { readonly reason: string; readonly detail?: string };
   readonly waitingOn: readonly WaitingOn[];
@@ -90,6 +97,7 @@ export async function upsertCase(db: Kysely<IndexTables>, row: CaseRow): Promise
   const values = {
     id: row.id,
     agent: row.agent,
+    environment: row.environment,
     status: row.status,
     waiting_reason: row.waiting?.reason ?? null,
     waiting_detail: row.waiting?.detail ?? null,
@@ -115,6 +123,7 @@ export async function upsertCase(db: Kysely<IndexTables>, row: CaseRow): Promise
 
 export interface CaseQuery {
   readonly agent?: string;
+  readonly environment?: string;
   readonly status?: string;
   readonly waitingReason?: string;
   readonly startedBy?: string;
@@ -130,6 +139,7 @@ export interface CaseQuery {
 export async function queryCases(db: Kysely<IndexTables>, q: CaseQuery): Promise<CaseRow[]> {
   let query = db.selectFrom("cases").selectAll("cases");
   if (q.agent) query = query.where("cases.agent", "=", q.agent);
+  if (q.environment) query = query.where("cases.environment", "=", q.environment);
   if (q.status) query = query.where("cases.status", "=", q.status);
   if (q.waitingReason) query = query.where("cases.waiting_reason", "=", q.waitingReason);
   if (q.startedBy) query = query.where("cases.started_by", "=", q.startedBy);
@@ -146,6 +156,7 @@ export async function queryCases(db: Kysely<IndexTables>, q: CaseQuery): Promise
   return rows.map((r) => ({
     id: r.id,
     agent: r.agent,
+    environment: r.environment,
     status: r.status,
     ...(r.waiting_reason ? { waiting: { reason: r.waiting_reason, ...(r.waiting_detail ? { detail: r.waiting_detail } : {}) } } : {}),
     waitingOn: JSON.parse(r.waiting_on),
