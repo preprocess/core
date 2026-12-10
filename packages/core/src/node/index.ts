@@ -1,7 +1,7 @@
 /**
  * Local defaults for running the core on one machine with Node. Everything here is a plug; a host can replace any of it.
  */
-import { mkdir, readdir, readFile, realpath, rm, writeFile, chmod } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
@@ -259,14 +259,15 @@ const PATH_FIRST = new Set([
 function guardedEnv(root: string, inner: NodeExecutionEnv, exec: ExecutionEnv["exec"] | undefined): ExecutionEnv {
   const check = async (path: string, write: boolean): Promise<string> => {
     const full = isAbsolute(path) ? resolve(path) : resolve(root, path);
-    let probe = full;
-    while (!existsSync(probe) && probe !== dirname(probe)) probe = dirname(probe);
-    const real = await realpath(probe).catch(() => probe);
-    const rest = relative(probe, full);
-    const target = rest ? join(real, rest) : real;
+    const target = await resolveLinks(full);
     if (target !== root && !target.startsWith(root + sep)) throw new FileError("permission_denied", `${path} is outside the case folder`);
     const rel = relative(root, target).split(sep);
     if (write && READ_ONLY.includes(rel[0] ?? "")) throw new FileError("permission_denied", `${rel[0]}/ is read-only`);
+    // Writes go to the resolved path, never through a link, so a link swapped in after this check isn't followed
+    // at the last step.
+    if (write && (await lstat(full).then((st) => st.isSymbolicLink()).catch(() => false))) {
+      throw new FileError("permission_denied", `${path} is a symbolic link; write to ${relative(root, target)} instead`);
+    }
     return target;
   };
   const wrap = (name: string) => async (...args: unknown[]) => {
@@ -315,6 +316,26 @@ function guardedEnv(root: string, inner: NodeExecutionEnv, exec: ExecutionEnv["e
   };
   for (const name of PATH_FIRST) env[name] = wrap(name);
   return env as unknown as ExecutionEnv;
+}
+
+/**
+ * The real path `path` refers to, following every symbolic link on the way, including a last one whose target
+ * doesn't exist yet. Components after the first missing one are appended as written.
+ */
+async function resolveLinks(path: string, hops = 0): Promise<string> {
+  if (hops > 40) throw new FileError("permission_denied", `${path} has too many symbolic links`);
+  const parts = path.split(sep).filter(Boolean);
+  let current: string = sep;
+  for (let i = 0; i < parts.length; i++) {
+    const next = join(current, parts[i]!);
+    const st = await lstat(next).catch(() => undefined);
+    if (!st) return join(next, ...parts.slice(i + 1));
+    if (st.isSymbolicLink()) {
+      const linked = resolve(dirname(next), await readlink(next));
+      current = await resolveLinks(linked, hops + 1);
+    } else current = next;
+  }
+  return current;
 }
 
 async function runInVm(
