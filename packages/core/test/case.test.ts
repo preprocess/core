@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { automatic, createCore, defineAgent, schema, tool, type CaseEvent } from "../src/index.ts";
 import { call, say, setup, writeAnswers } from "./helpers.ts";
@@ -85,23 +86,30 @@ describe("one case, end to end", () => {
   });
 
   it("keeps the agent inside the case folder and out of input/", async () => {
-    const { faux, plugs } = setup();
+    const { faux, plugs, dir } = setup();
+    const escapeTarget = `${dir}/escaped-${Date.now()}.txt`;
     const core = createCore({ agents: [invoiceAgent([])], plugs });
     faux.setResponses([
       call("write", { path: "input/inv.txt", content: "changed" }),
       call("read", { path: "../../../../etc/hostname" }),
       call("write", { path: "/tmp/escape.txt", content: "x" }),
-      call("bash", { command: "ln -s /etc/hostname output/h" }),
+      call("bash", { command: "ln -s /etc/passwd output/h" }),
       call("read", { path: "output/h" }),
       call("write", { path: "case/answers.d.ts", content: "x" }),
+      call("bash", { command: `ln -s ${escapeTarget} output/dangling` }),
+      call("write", { path: "output/dangling", content: "escaped" }),
+      call("bash", { command: "mkdir -p output/real && ln -s real output/inside" }),
+      call("write", { path: "output/inside/ok.txt", content: "fine" }),
       say("Done."),
       say("Done."),
     ]);
     const { id } = await core.startCase({ agent: "invoice-check", metadata: { customerId: "1" }, files: [{ name: "inv.txt", data: enc("original") }], by: { id: "chip" } });
     const view = await core.settled(id);
     const results = view.events.filter((e) => e.type === "tool.result") as { isError: boolean; text: string }[];
-    expect(results.map((r) => r.isError)).toEqual([true, true, true, false, true, true]);
+    expect(results.map((r) => r.isError)).toEqual([true, true, true, false, true, true, false, true, false, false]);
     expect(results[5]!.text).toMatch(/read-only/);
+    expect(results[7]!.text).toMatch(/outside the case folder/);
+    expect(existsSync(escapeTarget)).toBe(false);
     expect(results[4]!.text).toMatch(/outside the case folder/);
     expect(results[0]!.text).toMatch(/read-only/);
     expect(results[1]!.text).toMatch(/outside the case folder/);

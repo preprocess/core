@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { automatic, createCore, defineAgent, schema } from "../src/index.ts";
 import { call, say, setup, writeAnswers } from "./helpers.ts";
@@ -6,7 +7,8 @@ const run = process.env.SKIP_GONDOLIN ? describe.skip : describe;
 
 run("the Gondolin sandbox", () => {
   it("runs commands in a VM with read-only input and the agent's network setting", async () => {
-    const { faux, plugs } = setup("gondolin");
+    const { faux, plugs, dir } = setup("gondolin");
+    const escapeTarget = `${dir}/escaped.txt`;
     const agent = defineAgent({
       name: "vm",
       model: "faux/m",
@@ -20,6 +22,8 @@ run("the Gondolin sandbox", () => {
       call("bash", { command: "uname -s; cat input/a.txt; echo x > input/b.txt; echo rc=$?" }),
       call("bash", { command: "curl -s -o /dev/null -w '%{http_code}' https://example.com; echo; curl -s -o /dev/null -w '%{http_code}' https://google.com; echo" }),
       call("bash", { command: "python3 -c \"print(6*7)\" > output/r.txt" }),
+      call("bash", { command: `ln -s ${escapeTarget} output/d` }),
+      call("write", { path: "output/d", content: "escaped" }),
       writeAnswers({ result: "ok", report: "output/r.txt" }),
       call("validate", {}),
       say("Done."),
@@ -31,6 +35,9 @@ run("the Gondolin sandbox", () => {
     expect(bash[0]!.text).toContain("hello");
     expect(bash[0]!.text).toMatch(/Read-only file system/);
     expect(bash[1]!.text).toMatch(/200\s+403/);
+    const write = view.events.find((e) => e.type === "tool.result" && e.name === "write" && /output\/d|outside/.test(e.text)) as { isError: boolean; text: string };
+    expect(write.isError).toBe(true);
+    expect(existsSync(escapeTarget)).toBe(false);
     expect(view.status).toBe("finished");
     expect(new TextDecoder().decode(await plugs.files.get(id, "output/r.txt"))).toBe("42\n");
   }, 180_000);
