@@ -63,7 +63,9 @@ run("a custom image", () => {
       writeAnswers({ result: "ok" }),
       say("Done."),
     ]);
+    if (process.env.IMAGE_DEBUG) console.log("starting", new Date().toISOString());
     const { id } = await core.startCase({ agent: "img", files: [{ name: "a.txt", data: new TextEncoder().encode("hello") }], by: { id: "sam" } });
+    if (process.env.IMAGE_DEBUG) core.events(id, (e) => console.log(new Date().toISOString(), JSON.stringify(e).slice(0, 300)));
     const view = await core.settled(id);
     const out = (view.events.find((e) => e.type === "tool.result") as { text: string }).text;
     expect(out).toContain("0.9.0");
