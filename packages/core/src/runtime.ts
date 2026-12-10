@@ -1155,13 +1155,14 @@ export class Core {
       defineTool({
         name: "wake",
         description:
-          "Set a wake-up: end your turn after this and the case waits until `at` (an ISO 8601 time, such as 2026-12-11T09:00:00Z), then you're woken with your reason. Use it to wait for something that takes time. A message from a person wakes you sooner.",
-        parameters: { type: "object", properties: { at: { type: "string" }, reason: { type: "string" } }, required: ["at", "reason"], additionalProperties: false } as never,
+          "Set a wake-up: end your turn after this and the case waits, then you're woken with your reason. Give `minutes` from now, or `at` (an ISO 8601 time, such as 2026-12-11T09:00:00Z). Use it to wait for something that takes time. A message from a person wakes you sooner.",
+        parameters: { type: "object", properties: { minutes: { type: "number" }, at: { type: "string" }, reason: { type: "string" } }, required: ["reason"], additionalProperties: false } as never,
         execute: async (args: unknown, api) => {
-          const { at, reason } = args as { at: string; reason: string };
-          const time = Date.parse(at);
+          const { at, minutes, reason } = args as { at?: string; minutes?: number; reason: string };
+          if ((at === undefined) === (minutes === undefined)) throw new Error("Give either minutes or at");
+          const time = minutes !== undefined ? Date.now() + minutes * 60_000 : Date.parse(at!);
           if (Number.isNaN(time)) throw new Error(`"${at}" isn't an ISO 8601 time`);
-          if (time <= Date.now()) throw new Error(`${at} has passed; it's ${new Date().toISOString()} now`);
+          if (time <= Date.now()) throw new Error(`${at ?? `${minutes} minutes`} has passed; it's ${new Date().toISOString()} now`);
           live.wakeAt = { at: time, reason };
           await this.record(live, { type: "wake.set", at: time, reason }, commitOf(api));
           return { output: [{ type: "text" as const, text: `Wake-up set for ${new Date(time).toISOString()}. End your turn now; the case waits until then.` }] };
