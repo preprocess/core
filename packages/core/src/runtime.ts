@@ -6,6 +6,7 @@ import {
   defineTool,
   Harness,
   LiveDoc,
+  ROOT_CONVERSATION_ID,
   wrapTool,
   type Conversation,
   type EntryRecord,
@@ -340,9 +341,14 @@ export class Core {
     let harness = live?.harness;
     let conversation = live?.conversation;
     if (!harness) {
+      if (!(await this.plugs.storage.list()).includes(id)) throw new Error(`No case ${id}`);
       const storage = await this.plugs.storage.open(id);
       harness = await Harness.open(storage, { models: this.plugs.models, registry: createRegistry(), readOnly: true } as never, ctx);
-      conversation = await harness.root(ctx);
+      conversation = await harness.conversation(ROOT_CONVERSATION_ID, ctx);
+      if (!conversation) {
+        await harness.close(ctx);
+        throw new Error(`No case ${id}`);
+      }
     }
     try {
       return await allEntries(conversation!);

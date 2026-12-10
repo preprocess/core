@@ -3,7 +3,7 @@
  */
 import { mkdir, readdir, readFile, realpath, rm, writeFile, chmod } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { createModels, type MutableModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
@@ -116,6 +116,11 @@ export function gondolinSandbox(dir: string): SandboxPlug {
   return {
     name: "gondolin",
     async open(spec) {
+      if (!onPath("qemu-img")) {
+        throw new Error(
+          "The Gondolin sandbox needs QEMU and qemu-img isn't on PATH. Install it (macOS: `brew install qemu`; Debian or Ubuntu: `apt install qemu-utils qemu-system`), or run tools unisolated with the bare sandbox.",
+        );
+      }
       const root = await prepareRoot(dir, spec);
       const { VM, RealFSProvider, ReadonlyProvider, createHttpHooks } = await import("@earendil-works/gondolin");
       const { httpHooks } = createHttpHooks(networkPolicy(spec.network));
@@ -184,6 +189,10 @@ export async function skill(folder: string | URL): Promise<Skill> {
 }
 
 // -------------------------------------------------------------------------------------------------
+
+function onPath(program: string): boolean {
+  return (process.env.PATH ?? "").split(delimiter).some((d) => d && existsSync(join(d, program)));
+}
 
 function safe(id: string): string {
   if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error(`Bad case id "${id}"`);
