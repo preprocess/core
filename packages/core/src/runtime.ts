@@ -24,7 +24,7 @@ import { EventEntry, type CaseEvent, type Json, type RecordedEvent, type WaitRea
 import { ALWAYS_CONTINUE, type CaseFile, type Person, type Plugs, type Recipient, type Sandbox } from "./plugs.ts";
 import { declarations, fieldsOf, jsonSchema, nodeAt, patternOf, schema, type Node } from "./schema.ts";
 import { getAt, label, setAt, Validator, type Pass, type Status } from "./validation.ts";
-import { openIndex, queryCases, queryMemories, upsertCase, type CaseQuery, type CaseRow, type IndexTables, type Memory, type TeamMessage, type WaitingOn } from "./index-db.ts";
+import { openIndex, queryCases, queryMemories, upsertCase, type CaseQuery, type CaseRow, type IndexTables, dueWakes, type Memory, type TeamMessage, type WaitingOn } from "./index-db.ts";
 import type { Kysely } from "kysely";
 import { fingerprint } from "./version.ts";
 
@@ -71,7 +71,8 @@ export interface CaseView {
   readonly attempt: string;
   readonly agent: string;
   readonly status: CaseStatus;
-  readonly waiting?: { readonly reason: WaitReason; readonly detail?: string };
+  /** `until`: when a case waiting on time wakes, in ms. */
+  readonly waiting?: { readonly reason: WaitReason; readonly detail?: string; readonly until?: number };
   readonly failure?: { readonly reason: string; readonly detail?: string };
   readonly answers: Record<string, unknown>;
   readonly answersVersion: number;
@@ -109,6 +110,8 @@ interface LiveCase {
   lastEntry: number;
   turns: number;
   stopping: boolean;
+  /** A wake-up the agent set in this run. */
+  wakeAt?: { at: number; reason: string };
   driving?: Promise<void>;
   pumping?: Promise<void>;
   stoppedBy?: Person;
@@ -236,6 +239,11 @@ export class Core {
     id = await this.current(id);
     if (this.open.has(id)) return this.getCase(id);
     const view = await this.getCase(id);
+    if (view.waiting?.reason === "time") {
+      if (view.waiting.until! <= Date.now()) await this.wake(id);
+      else this.arm(id, view.waiting.until!);
+      return this.getCase(id);
+    }
     if (view.status !== "running" && view.waiting?.reason !== "approval" && view.waiting?.reason !== "provider") return view;
     const live = await this.revive(id);
     if (!live) return this.getCase(id);
@@ -405,6 +413,78 @@ export class Core {
     return people.isMember(approver.name, person, agent);
   }
 
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /** Wakes the attempt at `at` while this process runs. A host that can stop calls `wakeDue` on its own schedule. */
+  private arm(attempt: string, at: number): void {
+    clearTimeout(this.timers.get(attempt));
+    const timer = setTimeout(() => {
+      this.timers.delete(attempt);
+      void this.wake(attempt).catch(() => {});
+    }, Math.min(Math.max(0, at - Date.now()), 2 ** 31 - 1));
+    (timer as { unref?: () => void }).unref?.();
+    this.timers.set(attempt, timer);
+  }
+
+  /** Wakes every case whose wake-up is due, from the case index. Returns their IDs. */
+  async wakeDue(): Promise<string[]> {
+    const db = await this.index();
+    if (!db) throw new Error("wakeDue needs the sql plug");
+    const ids = await dueWakes(db, Date.now());
+    for (const id of ids) await this.wake(await this.current(id));
+    return ids;
+  }
+
+  private async wake(attempt: string): Promise<void> {
+    const view = await this.getCase(attempt);
+    if (view.waiting?.reason !== "time" || this.open.get(attempt)?.driving) return;
+    if (view.waiting.until! > Date.now()) return this.arm(attempt, view.waiting.until!);
+    const live = await this.revive(attempt);
+    if (!live) return;
+    const reason = (view.events.findLast((e) => e.type === "wake.set") as Extract<CaseEvent, { type: "wake.set" }> | undefined)?.reason ?? "";
+    await this.record(live, { type: "case.woken", reason });
+    await this.runOn(live, `It's ${new Date().toISOString()}. You set a wake-up: ${reason}`);
+  }
+
+  /**
+   * Tells the agent something from an outside system, such as a webhook. A running agent gets it now; a case waiting on
+   * time, a reply, a stop, an error or unfinished work runs again; otherwise it's recorded and the agent reads it
+   * when it next runs. It doesn't reset the turn limit.
+   */
+  async nudge(id: string, request: { text: string }): Promise<void> {
+    id = await this.current(id);
+    const view = await this.getCase(id);
+    if (view.status === "finished" || view.status === "failed" || view.status === "replaced") throw new Error(`Case ${id} is ${view.status}`);
+    const live = await this.revive(id);
+    if (!live) throw new Error(`Case ${id} can't be opened`);
+    await this.record(live, { type: "case.poked", text: request.text });
+    const note = `An outside system says: ${request.text}`;
+    if (live.driving) return void (await live.conversation.submit({ type: "input", content: note }, ctx));
+    if (["time", "reply", "stopped", "unfinished", "error"].includes(view.waiting?.reason ?? "")) {
+      clearTimeout(this.timers.get(id));
+      await this.record(live, { type: "case.resumed" });
+      return this.runOn(live, note);
+    }
+    await this.release(live, { keepSandbox: true });
+  }
+
+  /** Runs the agent on `text` with what's left of the turn limit since a person last acted. */
+  private async runOn(live: LiveCase, text: string): Promise<void> {
+    const view = buildView(live.id, await allEntries(live.conversation));
+    const resets = ["case.started", "person.message", "case.continued", "approval.answered", "answers.edited", "override.answered"];
+    const since = view.events.findLastIndex((e) => resets.includes(e.type));
+    const used = view.events.slice(since + 1).filter((e) => e.type === "turn").length;
+    const limit = view.events[since]?.type === "case.continued" ? (live.agent.turnLimit?.continue?.adds ?? DEFAULT_TURN_LIMIT) : (live.agent.turnLimit?.turns ?? DEFAULT_TURN_LIMIT);
+    if (used >= limit) {
+      if (live.agent.turnLimit?.continue) await this.record(live, { type: "case.waiting", reason: "turn_limit", detail: "Reached the turn limit; a person can let it continue" });
+      else await this.record(live, { type: "case.failed", reason: "turn_limit", detail: `Reached the turn limit of ${limit}` });
+      return this.release(live, { keepSandbox: Boolean(live.agent.turnLimit?.continue) });
+    }
+    await live.conversation.configure({ maxTurns: limit - used }, ctx);
+    await live.conversation.submit({ type: "input", content: text }, ctx);
+    this.run(live);
+  }
+
   /**
    * Posts to the case's team chat: for the people on the case, never shown to the agent. It spans attempts and stays
    * open on a finished case. `mentions` are told through the notify plug.
@@ -530,6 +610,8 @@ export class Core {
 
   /** Stops every open case's process work. Their records stay; `resume` picks them up. */
   async close(): Promise<void> {
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
     for (const live of [...this.open.values()]) {
       live.stopping = true;
       await this.release(live, { keepSandbox: true });
@@ -662,6 +744,8 @@ export class Core {
       if (e.type === "answers.validated") live.answersVersion = e.version;
       if (e.type === "answers.edited") for (const [path, value] of Object.entries(e.values)) live.edited.set(path, { value, by: e.by.id });
       if (e.type === "override.requested") live.held.set(e.path, e.id);
+      if (e.type === "wake.set") live.wakeAt = { at: e.at, reason: e.reason };
+      if (e.type === "case.waiting" || e.type === "case.woken") live.wakeAt = undefined;
       if (e.type === "override.answered") {
         const path = [...live.held].find(([, id]) => id === e.id)?.[0];
         if (path !== undefined) live.held.delete(path);
@@ -1069,6 +1153,23 @@ export class Core {
     );
     tools.push(
       defineTool({
+        name: "wake",
+        description:
+          "Set a wake-up: end your turn after this and the case waits until `at` (an ISO 8601 time, such as 2026-12-11T09:00:00Z), then you're woken with your reason. Use it to wait for something that takes time. A message from a person wakes you sooner.",
+        parameters: { type: "object", properties: { at: { type: "string" }, reason: { type: "string" } }, required: ["at", "reason"], additionalProperties: false } as never,
+        execute: async (args: unknown, api) => {
+          const { at, reason } = args as { at: string; reason: string };
+          const time = Date.parse(at);
+          if (Number.isNaN(time)) throw new Error(`"${at}" isn't an ISO 8601 time`);
+          if (time <= Date.now()) throw new Error(`${at} has passed; it's ${new Date().toISOString()} now`);
+          live.wakeAt = { at: time, reason };
+          await this.record(live, { type: "wake.set", at: time, reason }, commitOf(api));
+          return { output: [{ type: "text" as const, text: `Wake-up set for ${new Date(time).toISOString()}. End your turn now; the case waits until then.` }] };
+        },
+      }),
+    );
+    tools.push(
+      defineTool({
         name: "override",
         description: `Ask to change an answer a person set. You can't change it yourself; anyone who works the case accepts or declines. Give the path (as in ${ANSWERS_FILE}, such as total or items[0].amount), the value you propose, and why. Until it's answered, that field and every rule that reads it are blocked, and the case can't finish.`,
         parameters: { type: "object", properties: { path: { type: "string" }, value: {}, reason: { type: "string" } }, required: ["path", "value", "reason"], additionalProperties: false } as never,
@@ -1218,8 +1319,14 @@ export class Core {
         }
         live.providerRetries = 0;
         if (!live.sandbox) return;
+        if (live.wakeAt) {
+          const { at, reason } = live.wakeAt;
+          await this.record(live, { type: "case.waiting", reason: "time", detail: `Wakes at ${new Date(at).toISOString()}: ${reason}`, until: at });
+          this.arm(live.id, at);
+          return await this.release(live, { keepSandbox: true });
+        }
         const events = buildView(live.id, await allEntries(live.conversation)).events;
-        const lastMessage = events.findLastIndex((e) => e.type === "person.message" || e.type === "override.answered" || e.type === "answers.edited");
+        const lastMessage = events.findLastIndex((e) => e.type === "person.message" || e.type === "override.answered" || e.type === "answers.edited" || e.type === "case.poked");
         const openCalls = events.slice(lastMessage + 1).filter((e) => e.type === "person.called") as Extract<CaseEvent, { type: "person.called" }>[];
         if (openCalls.length > 0) {
           await this.record(live, { type: "case.waiting", reason: "reply", detail: `Waiting for a reply from ${openCalls.map((c) => describeRecipient(c.to as Recipient)).join(", ")}` });
@@ -1460,7 +1567,8 @@ function buildView(id: string, entries: EntryRecord[]): CaseView {
       overrides.delete(e.id);
       if (o && e.accept) delete edited[o.path];
     }
-    if (e.type === "case.waiting") (status = "waiting"), (waiting = e.detail ? { reason: e.reason, detail: e.detail } : { reason: e.reason });
+    if (e.type === "case.waiting") (status = "waiting"), (waiting = { reason: e.reason, ...(e.detail ? { detail: e.detail } : {}), ...(e.until ? { until: e.until } : {}) });
+    if (e.type === "case.woken") (status = "running"), (waiting = undefined);
     if (e.type === "case.resumed" || e.type === "case.continued") (status = "running"), (waiting = undefined);
     if (e.type === "person.message" && waiting?.reason !== "turn_limit" && status === "waiting") (status = "running"), (waiting = undefined);
     if (e.type === "signoff.requested") (status = "waiting"), (waiting = { reason: "signoff", detail: `needs ${describeApprover(e.approver)} on answers version ${e.version}` });
