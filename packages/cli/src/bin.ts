@@ -233,7 +233,6 @@ async function follow(core: ReturnType<typeof createCore>, id: string, agent: st
       continue;
     }
     if (view.status === "waiting" && ["signoff", "stopped", "unfinished", "error", "reply"].includes(view.waiting?.reason ?? "")) {
-      if (view.waiting?.reason === "reply") console.log(`  ${view.waiting.detail}`);
       const text = await ask(`  Message to the agent (empty to leave the case waiting): `);
       if (text) {
         await core.message(id, { by: person, text });
