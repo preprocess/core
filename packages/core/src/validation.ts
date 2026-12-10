@@ -109,7 +109,7 @@ export class Validator {
       const item = await this.options.found(patternOf(path), value as string | number);
       if (item !== undefined) found[path] = item;
       else if (node.strict)
-        statuses[path] = { state: "invalid", message: `${JSON.stringify(value)} wasn't found by a lookup in this case. Use lookup({ field: "${patternOf(path)}", ... })` };
+        statuses[path] = { state: "invalid", message: `${JSON.stringify(value)} isn't among the values a lookup returned in this case. Pick a value from a results/ file, or call someone if the right one isn't there` };
     }
 
     // 3. The answers as rules see them.

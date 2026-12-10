@@ -20,7 +20,7 @@ describe("calling people", () => {
     const view = await core.settled(id);
     const results = view.events.filter((e) => e.type === "tool.result" && e.name === "call") as { isError: boolean; text: string }[];
     expect(results.map((r) => r.isError)).toEqual([false, true, false]);
-    expect(results[0]!.text).toBe("Called group finance. They've been notified; a reply comes as a message.");
+    expect(results[0]!.text).toMatch(/^Called group finance. They've been notified./);
     expect(notified).toEqual([
       { caseId: id, agent: "caller", to: { kind: "group", name: "finance" }, message: "Which contract applies?" },
       { caseId: id, agent: "caller", to: { kind: "person", id: "sam" }, message: "Need the PO number" },

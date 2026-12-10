@@ -16,7 +16,7 @@ import {
   type ToolExecutionResult,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { CodingTools, createBashTool, createEditTool, createWriteTool } from "@earendil-works/pi-durable/tools";
+import { CodingTools, createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { bool, obj, str } from "@earendil-works/pi-schema";
 import { normalize, type Agent, type AgentDefinition, type Approver, type ToolContext } from "./agent.ts";
@@ -30,10 +30,24 @@ const ctx: Context = BACKGROUND_CONTEXT;
 const ApprovalSignal = defineSignal({ name: "preprocess.approval", version: 1, schema: obj({ approve: bool(), by: str() }) });
 const ANSWERS_FILE = "answers.json";
 const DEFAULT_TURN_LIMIT = 50;
+const PROVIDER_RETRY_BASE_MS = 30_000;
+const PROVIDER_RETRY_MAX_MS = 10 * 60_000;
+
+/** Whether a model error is worth trying again: rate limits, overloads, server errors, timeouts, dropped connections. */
+function retryable(detail: string | undefined): boolean {
+  const d = (detail ?? "").toLowerCase();
+  if (/\b(400|401|402|403|404)\b|unauthori[sz]ed|user not found|invalid (api )?key|forbidden|not found|bad request/.test(d)) return false;
+  return true;
+}
 
 export interface CoreOptions {
   readonly agents: readonly AgentDefinition<any, any>[];
   readonly plugs: Plugs;
+  /**
+   * Model errors: pi-durable retries a request `requestRetries` times (default 5) from `requestRetryDelayMs` (default
+   * 2000); after that a case waits `waitMs` (default 30 s, doubling up to `maxWaitMs`, default 10 min) and tries again.
+   */
+  readonly retry?: { readonly requestRetries?: number; readonly requestRetryDelayMs?: number; readonly waitMs?: number; readonly maxWaitMs?: number };
 }
 
 export interface StartCaseRequest {
@@ -83,17 +97,20 @@ interface LiveCase {
   driving?: Promise<void>;
   pumping?: Promise<void>;
   stoppedBy?: Person;
+  providerRetries?: number;
   stopWatch?: () => Promise<unknown>;
 }
 
 export class Core {
   private readonly agents = new Map<string, Agent>();
   private readonly plugs: Plugs;
+  private readonly retry: NonNullable<CoreOptions["retry"]>;
   private readonly open = new Map<string, LiveCase>();
   private readonly listeners = new Map<string, Set<(event: CaseEvent) => void>>();
 
   constructor(options: CoreOptions) {
     this.plugs = options.plugs;
+    this.retry = options.retry ?? {};
     for (const definition of options.agents) {
       const agent = normalize(definition);
       if (this.agents.has(agent.name)) throw new Error(`Two agents are named "${agent.name}"`);
@@ -147,10 +164,11 @@ export class Core {
   async resume(id: string): Promise<CaseView> {
     if (this.open.has(id)) return this.getCase(id);
     const view = await this.getCase(id);
-    if (view.status !== "running" && view.waiting?.reason !== "approval") return view;
+    if (view.status !== "running" && view.waiting?.reason !== "approval" && view.waiting?.reason !== "provider") return view;
     const live = await this.revive(id);
     if (!live) return this.getCase(id);
     await this.record(live, { type: "case.resumed" });
+    if (view.waiting?.reason === "provider") await live.conversation.submit({ type: "continue" }, ctx);
     this.run(live);
     return this.getCase(id);
   }
@@ -429,7 +447,7 @@ export class Core {
     registry.install(this.caseExtension(live, secret));
     if (this.plugs.codemode) registry.install(createCodemodeExtension({ sandbox: this.plugs.codemode, models: false }));
     for (const ext of agent.extensions ?? []) registry.install(ext);
-    const harness = await Harness.open(storage, { models: this.plugs.models, registry, env: () => sandbox?.env }, ctx);
+    const harness = await Harness.open(storage, { models: this.plugs.models, registry, env: () => sandbox?.env, settings: { retry: { maxRetries: this.retry.requestRetries ?? 5, baseDelayMs: this.retry.requestRetryDelayMs ?? 2000 } } }, ctx);
     const [provider, ...rest] = agent.model.split("/");
     const conversation = await harness.root(ctx, {
       agent: {
@@ -646,7 +664,7 @@ export class Core {
           else throw new Error(`Can't call "${to}". Call "manager", "anyone", "group:<name>", "starter", or "person:<id>" for someone who wrote in the case.`);
           await this.record(live, { type: "person.called", to: recipient as Json, message }, commitOf(api));
           await this.plugs.notify?.notify({ caseId: live.id, agent: live.agent.name, to: recipient, message });
-          return { output: [{ type: "text" as const, text: `Called ${describeRecipient(recipient)}. They've been notified; a reply comes as a message.` }] };
+          return { output: [{ type: "text" as const, text: `Called ${describeRecipient(recipient)}. They've been notified. If you need their answer to go on, end your turn: the case waits for their reply, which comes as a message.` }] };
         },
       }),
     );
@@ -682,10 +700,33 @@ export class Core {
       },
     });
 
+    const binaryHint = (tool: ToolRegistration): ToolRegistration => ({
+      ...tool,
+      execute: async (args: never, api: ToolExecutionApi, context: Context) => {
+        const path = String((args as { path?: unknown }).path ?? "");
+        if (api.env && !/\.(png|jpe?g|gif|webp)$/i.test(path)) {
+          const data = await api.env.readBinaryFile(join(api.env.cwd, path.replace(/^\/+/, "")), context).catch(() => undefined);
+          const head = data?.ok ? data.value.subarray(0, 8000) : undefined;
+          if (head && new TextDecoder().decode(head.subarray(0, 5)) === "%PDF-") {
+            return { output: [{ type: "text" as const, text: `${path} is a PDF; read only handles text files and images. Extract its text with a command, for example \`pdftotext ${path} -\` (install it with \`apk add poppler-utils\`).` }], isError: true };
+          }
+          if (head?.includes(0)) {
+            return { output: [{ type: "text" as const, text: `${path} is a binary file; read only handles text files and images. Use a command to inspect or convert it.` }], isError: true };
+          }
+        }
+        return tool.execute(args, api, context);
+      },
+    });
+
     return defineExtension({
       name: "preprocess",
       tools,
-      wraps: [wrapTool(createWriteTool(), afterWrite as never), wrapTool(createEditTool(), afterWrite as never), wrapTool(createBashTool(), afterWrite as never)],
+      wraps: [
+        wrapTool(createWriteTool(), afterWrite as never),
+        wrapTool(createEditTool(), afterWrite as never),
+        wrapTool(createBashTool(), afterWrite as never),
+        wrapTool(createReadTool(), binaryHint as never),
+      ],
     });
   }
 
@@ -707,12 +748,31 @@ export class Core {
             return await this.release(live);
           } else if (failure.reason === "turn_limit") {
             await this.record(live, { type: "case.waiting", reason: "turn_limit", detail: `Reached the turn limit; a person can let it continue` });
+          } else if (failure.reason === "model_error" && retryable(failure.detail)) {
+            const attempt = (live.providerRetries = (live.providerRetries ?? 0) + 1);
+            const delay = Math.min((this.retry.waitMs ?? PROVIDER_RETRY_BASE_MS) * 2 ** (attempt - 1), this.retry.maxWaitMs ?? PROVIDER_RETRY_MAX_MS);
+            await this.record(live, { type: "case.waiting", reason: "provider", detail: `The model provider failed (${failure.detail ?? "no detail"}); trying again in ${Math.max(1, Math.round(delay / 1000))} s` });
+            await new Promise((r) => setTimeout(r, delay));
+            if (live.stopping || !this.open.has(live.id)) return;
+            await this.record(live, { type: "case.resumed" });
+            await live.conversation.submit({ type: "continue" }, ctx);
+            continue;
+          } else if (failure.reason === "model_error") {
+            await this.record(live, { type: "case.waiting", reason: "error", detail: `The model provider refused the request, and trying again won't help: ${failure.detail ?? ""}. Fix the model or its key, then message the case.` });
           } else {
             await this.record(live, { type: "case.waiting", reason: "error", detail: `${failure.reason}${failure.detail ? `: ${failure.detail}` : ""}` });
           }
           return await this.release(live, { keepSandbox: true });
         }
+        live.providerRetries = 0;
         if (!live.sandbox) return;
+        const events = buildView(live.id, await allEntries(live.conversation)).events;
+        const lastMessage = events.findLastIndex((e) => e.type === "person.message");
+        const openCalls = events.slice(lastMessage + 1).filter((e) => e.type === "person.called") as Extract<CaseEvent, { type: "person.called" }>[];
+        if (openCalls.length > 0) {
+          await this.record(live, { type: "case.waiting", reason: "reply", detail: `Waiting for a reply from ${openCalls.map((c) => describeRecipient(c.to as Recipient)).join(", ")}` });
+          return await this.release(live, { keepSandbox: true });
+        }
         const pass = await this.check(live, { final: true });
         if (!pass) return;
         if (pass.kind === "crashed") {
