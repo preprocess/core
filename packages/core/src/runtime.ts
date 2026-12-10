@@ -621,7 +621,7 @@ export class Core {
   // ---------------------------------------------------------------------------------------------
 
   private async openSandbox(id: string, agent: Agent, files: readonly CaseFile[]): Promise<Sandbox> {
-    return this.plugs.sandbox.open({ caseId: id, size: agent.sandbox?.size ?? "small", network: agent.sandbox?.network ?? "default", input: files });
+    return this.plugs.sandbox.open({ caseId: id, size: agent.sandbox?.size ?? "small", network: agent.sandbox?.network ?? "default", input: files, ...(agent.sandbox?.image ? { image: agent.sandbox.image } : {}) });
   }
 
   /** Runs the agent's `prepare` and turns its result into files. */

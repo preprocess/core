@@ -1,5 +1,5 @@
 export { anyone, automatic, defineAgent, group, manager, signOff, tool, SANDBOX_SIZES } from "./agent.ts";
-export type { AgentDefinition, Approver, Completion, Skill, CompactionSettings, Network, SandboxSize, ToolContext, ToolDefinition } from "./agent.ts";
+export type { AgentDefinition, Approver, Image, Completion, Skill, CompactionSettings, Network, SandboxSize, ToolContext, ToolDefinition } from "./agent.ts";
 export { schema, declarations } from "./schema.ts";
 export type { Fields, Lookup, Node, RuleContext, RuleValues, ValidateResult, Values } from "./schema.ts";
 export { createCore, Core, describeApprover } from "./runtime.ts";

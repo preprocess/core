@@ -40,6 +40,12 @@ export type Completion = { readonly kind: "automatic" } | { readonly kind: "sign
 export const automatic = (): Completion => ({ kind: "automatic" });
 export const signOff = (approver: Approver): Completion => ({ kind: "signoff", approver });
 
+/** A sandbox image: a Dockerfile's text, and the folder its COPY and ADD read from. */
+export interface Image {
+  readonly dockerfile: string;
+  readonly context?: string;
+}
+
 /** CPUs and memory per sandbox size. The default size is small. */
 export type SandboxSize = "tiny" | "small" | "medium" | "large";
 export const SANDBOX_SIZES: Record<SandboxSize, { cpus: number; memoryGb: number }> = {
@@ -80,7 +86,8 @@ export interface AgentDefinition<A extends AnswersOf<M> = AnswersOf<any>, M exte
   readonly completion?: (input: { answers: RuleOf<A>; metadata: Values<M> }) => Completion;
   /** Turns one run may take (default 50). With `continue`, a person can let a run go on by `adds` turns at a time; without it, a run that reaches the limit fails the case. */
   readonly turnLimit?: { readonly turns: number; readonly continue?: { readonly adds: number } };
-  readonly sandbox?: { readonly size?: SandboxSize; readonly network?: Network };
+  /** `image`: the sandbox's image, from a Dockerfile (read one with `dockerfile()` from `@preprocess/core/node`). */
+  readonly sandbox?: { readonly size?: SandboxSize; readonly network?: Network; readonly image?: Image };
   readonly secrets?: readonly string[];
   readonly compaction?: CompactionSettings;
   /**
