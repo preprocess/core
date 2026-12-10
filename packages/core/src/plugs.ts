@@ -86,9 +86,16 @@ export type Recipient =
   | { readonly kind: "manager" }
   | { readonly kind: "anyone" };
 
-/** Tells people the agent called them. */
+/** Tells people the agent called them, or that a person tagged them in a chat (`by` and `chat` set). */
 export interface NotifyPlug {
-  notify(call: { readonly caseId: string; readonly agent: string; readonly to: Recipient; readonly message: string }): Promise<void>;
+  notify(call: {
+    readonly caseId: string;
+    readonly agent: string;
+    readonly to: Recipient;
+    readonly message: string;
+    readonly by?: Person;
+    readonly chat?: "agent" | "team";
+  }): Promise<void>;
 }
 
 export interface Plugs {
@@ -105,7 +112,7 @@ export interface Plugs {
   readonly notify?: NotifyPlug;
   /** Where code mode scripts run. Without it, there is no code mode. */
   readonly codemode?: CodemodeSandboxBase;
-  /** The database for what spans cases (the case index): a Kysely dialect for SQLite, Postgres or D1. Without it, cases can't be listed. */
+  /** The database for what spans cases and attempts (the case index, memories, team chats): a Kysely dialect for SQLite, Postgres or D1. */
   readonly sql?: Dialect;
 }
 

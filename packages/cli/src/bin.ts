@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { configPeople, createCore, describeApprover, type AgentDefinition, type CaseEvent, type CaseView, type Config } from "@preprocess/core";
+import { configPeople, createCore, describeApprover, type AgentDefinition, type CaseEvent, type CaseView, type Config, type Recipient } from "@preprocess/core";
 import { localPlugs } from "@preprocess/core/node";
 
 const HELP = `preprocess: run agents on your machine
@@ -26,6 +26,8 @@ const HELP = `preprocess: run agents on your machine
       Set answers as a person (values are JSON, else text). The agent can't change them, only ask to override.
   preprocess override accept|decline <agent.ts> <override-id> [--as <person>]
       Answer the agent's request to override a person's answer.
+  preprocess team <case-id> [message...] [--as <person>]
+      Read the case's team chat, or post to it. The agent never sees it. Tag with @person, @group:<name>, @manager or @anyone.
   preprocess memories <agent.ts> [--status proposed|approved|refused|removed]
       List the agent's memories.
   preprocess memory approve|refuse|remove <agent.ts> <memory-id> [--as <person>]
@@ -61,7 +63,15 @@ if (values.help || !command) {
 
 const sandbox = (values.sandbox ?? "gondolin") as "gondolin" | "bare";
 if (sandbox !== "gondolin" && sandbox !== "bare") fail(`--sandbox must be gondolin or bare`);
-const plugs = localPlugs({ dir: values.dir, sandbox });
+const plugs = {
+  ...localPlugs({ dir: values.dir, sandbox }),
+  // Locally, a tag is only printed.
+  notify: {
+    notify: async (n: { to: Recipient; by?: { id: string }; chat?: string }) => {
+      if (n.by) console.log(`    tags ${n.to.kind === "person" ? n.to.id : n.to.kind === "group" ? `group ${n.to.name}` : n.to.kind} (${n.chat} chat)`);
+    },
+  },
+};
 
 /** preprocess.config.ts next to the agent file, else in the current folder. Without one, everyone may do everything. */
 async function withConfig(agentPath: string | undefined) {
@@ -79,6 +89,17 @@ async function loadAgent(path: string | undefined): Promise<AgentDefinition<any,
   const agent = mod.default ?? mod.agent;
   if (!agent?.name) fail(`${path} must export an agent made with defineAgent as its default export`);
   return agent;
+}
+
+/** Tags in a message: @person, @group:<name>, @manager, @anyone. */
+function mentionsIn(text: string): Recipient[] {
+  const out: Recipient[] = [];
+  for (const [, tag] of text.matchAll(/(?:^|\s)@([\w.:-]+)/g)) {
+    if (tag === "manager" || tag === "anyone") out.push({ kind: tag });
+    else if (tag!.startsWith("group:")) out.push({ kind: "group", name: tag!.slice(6) });
+    else out.push({ kind: "person", id: tag! });
+  }
+  return out;
 }
 
 /** `path=value` pairs; a value is JSON when it parses, else text. */
@@ -284,7 +305,12 @@ async function follow(core: ReturnType<typeof createCore>, id: string, agent: st
       continue;
     }
     if (view.status === "waiting" && ["signoff", "stopped", "unfinished", "error", "reply"].includes(view.waiting?.reason ?? "")) {
-      const text = await ask(`  Message to the agent, or /edit <path>=<value> (empty to leave the case waiting): `);
+      const text = await ask(`  Message to the agent, /edit <path>=<value>, or /team <message> (empty to leave the case waiting): `);
+      if (text.startsWith("/team ")) {
+        await core.postTeamMessage(id, { by: person, text: text.slice(6), mentions: mentionsIn(text.slice(6)) });
+        console.log(`    posted to the team chat`);
+        continue;
+      }
       if (text.startsWith("/edit ")) {
         try {
           await core.editAnswers(id, { by: person, values: assignments(text.slice(6).trim().split(/\s+(?=[\w.[\]]+=)/)) });
@@ -294,7 +320,7 @@ async function follow(core: ReturnType<typeof createCore>, id: string, agent: st
         continue;
       }
       if (text) {
-        await core.message(id, { by: person, text });
+        await core.message(id, { by: person, text, mentions: mentionsIn(text) });
         continue;
       }
     }
@@ -424,6 +450,18 @@ if (command === "dev") {
   }
   console.log(`${action === "accept" ? "Accepted" : "Declined"} ${id}.`);
   await core.close();
+} else if (command === "team") {
+  const id = args[0] ?? fail("Name the case");
+  const core = createCore({ agents: [], plugs: await withConfig(undefined) });
+  const text = args.slice(1).join(" ");
+  try {
+    if (text) await core.postTeamMessage(id, { by: person, text, mentions: mentionsIn(text) });
+    const chat = await core.teamChat(id, { by: person });
+    if (chat.length === 0) console.log("No team messages.");
+    for (const m of chat) console.log(`${new Date(m.at).toISOString().slice(0, 16).replace("T", " ")}  ${m.by.id}: ${m.text}`);
+  } catch (error) {
+    fail((error as Error).message);
+  }
 } else if (command === "memories") {
   const agent = await loadAgent(args[0]);
   const core = createCore({ agents: [agent], plugs });
