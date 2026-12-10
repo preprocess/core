@@ -583,6 +583,8 @@ export class Core {
           parameters: { type: "object", properties: { field: { type: "string", enum: lookupFields.map((f) => f.pattern) } }, required: ["field"], additionalProperties: true } as never,
           execute: async (args: unknown, api, context) => {
             const { field, ...input } = args as { field: string } & Record<string, unknown>;
+            // Taken before any await: the model can run several lookups at once.
+            const n = await api.memo("lookup.n", ++live.lookupCount, context);
             const node = nodeAt(live.root, field);
             if (!node?.lookup) throw new Error(`failed: ${field} has no lookup`);
             const inputCheck = await new Validator(schema.group(node.lookup.input), stubOptions(live.metadata)).pass(JSON.stringify(input), { final: true });
@@ -609,13 +611,12 @@ export class Core {
             const empty = emptyRead();
             if (empty) throw new Error(`failed: needs ${empty} first`);
             if (!Array.isArray(items)) throw new Error("failed: the lookup didn't return a list");
-            live.lookupCount++;
-            const base = node.lookup.file ? node.lookup.file(input as never) : `${field.replace(/[^A-Za-z0-9]+/g, "-")}-${live.lookupCount}`;
+            const base = node.lookup.file ? node.lookup.file(input as never) : `${field.replace(/[^A-Za-z0-9]+/g, "-")}-${n}`;
             const name = base.includes(".") ? base : `${base}${node.lookup.format ? ".txt" : ".jsonl"}`;
             if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error(`failed: results file name "${name}" may only use letters, digits, dots, dashes and underscores`);
             const content = node.lookup.format ? node.lookup.format(items) : items.map((i) => JSON.stringify(i)).join("\n") + (items.length ? "\n" : "");
             await live.sandbox!.writeProtected(`results/${name}`, content);
-            const ref = `.preprocess/lookups/${live.lookupCount}.json`;
+            const ref = `.preprocess/lookups/${n}.json`;
             await this.plugs.files.put(live.id, ref, new TextEncoder().encode(JSON.stringify(items)));
             this.remember(live, field, items);
             await this.record(live, { type: "lookup", field, input: input as Record<string, Json>, file: `results/${name}`, count: items.length, ref }, commitOf(api));

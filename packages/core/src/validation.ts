@@ -35,6 +35,8 @@ export type Pass =
 interface Cached {
   readonly value: string;
   readonly reads: Map<string, string>;
+  /** How many results each tool had when the rule read them with `produced`. */
+  readonly produced: Map<string, number>;
   readonly outcome: Outcome;
 }
 
@@ -126,23 +128,33 @@ export class Validator {
     const outcomes = new Map<string, { outcome: Outcome; reads: Map<string, string> }>();
     for (const rule of rules) {
       const cached = this.cache.get(rule.key);
-      if (cached && cached.value === rule.value && [...cached.reads].every(([p, h]) => hash(getAt(ruleView, p)) === h)) {
+      if (
+        cached &&
+        cached.value === rule.value &&
+        [...cached.reads].every(([p, h]) => hash(getAt(ruleView, p)) === h) &&
+        [...cached.produced].every(([tool, count]) => this.options.produced(tool).length === count)
+      ) {
         outcomes.set(rule.key, { outcome: cached.outcome, reads: cached.reads });
         continue;
       }
       const reads = new Map<string, string>();
+      const producedReads = new Map<string, number>();
       const itemPath = rule.base.includes("[") ? rule.base.slice(0, rule.base.lastIndexOf("]") + 1) : "";
       const ctx: RuleContext = {
         answers: track(ruleView, "", reads),
         item: itemPath ? track(getAt(ruleView, itemPath), itemPath, reads) : undefined,
         found: found[rule.base],
-        produced: (tool) => this.options.produced(tool),
+        produced: (tool) => {
+          const results = this.options.produced(tool);
+          producedReads.set(tool, results.length);
+          return results;
+        },
         metadata: this.options.metadata,
         secret: this.options.secret,
       };
       const outcome = await this.run(() => rule.run(ctx), rule.base);
       outcomes.set(rule.key, { outcome, reads });
-      if (outcome.kind !== "timeout") this.cache.set(rule.key, { value: rule.value, reads, outcome });
+      if (outcome.kind !== "timeout") this.cache.set(rule.key, { value: rule.value, reads, produced: producedReads, outcome });
     }
 
     // 5. Each rule's status. A rule that read an invalid value is blocked, whatever it returned. While the agent
@@ -168,13 +180,14 @@ export class Validator {
     const inside = (path: string, key: string) => path === key || path.startsWith(`${key}.`) || path.startsWith(`${key}[`);
     for (let changed = true; changed; ) {
       changed = false;
-      const badPaths = [
-        ...Object.keys(statuses),
-        ...[...ruleStatus.values()].flatMap((r) => Object.entries(r).filter(([, st]) => st.state !== "required").map(([p]) => p)),
-      ];
       for (const [key, { reads }] of outcomes) {
         const current = ruleStatus.get(key);
         if (current && Object.values(current).every((st) => st.state === "blocked")) continue;
+        // Paths this rule itself reported don't block it.
+        const badPaths = [
+          ...Object.keys(statuses),
+          ...[...ruleStatus].filter(([k]) => k !== key).flatMap(([, r]) => Object.entries(r).filter(([, st]) => st.state !== "required").map(([p]) => p)),
+        ];
         const badRead = [...reads.keys()].find((r) => badPaths.some((b) => !inside(b, key) && hits(r, b)));
         if (badRead) {
           ruleStatus.set(key, { [key]: { state: "blocked", message: `needs a valid ${owner(this.root, badRead)} first` } });

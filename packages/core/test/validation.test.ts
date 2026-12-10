@@ -180,3 +180,25 @@ describe("answers.d.ts", () => {
     expect(d).toContain("damage: Array<{");
   });
 });
+
+describe("fixes from PLAT-280", () => {
+  it("doesn't block a check on paths it reported itself", async () => {
+    const root = schema.group({ a: schema.number(), b: schema.number() }, { checks: { sum: ({ answers }) => answers.a + answers.b === 10 || [{ path: "b", problem: "a + b must be 10" }] } });
+    const pass = await new Validator(root, opts()).pass(JSON.stringify({ a: 3, b: 3 }));
+    if (pass.kind !== "checked") throw new Error();
+    expect(pass.statuses.b).toEqual({ state: "invalid", message: "a + b must be 10" });
+  });
+
+  it("re-runs a rule that reads produced() when the tool produces more", async () => {
+    const quotes: { price: number }[] = [];
+    const root = schema.group({ price: schema.number({ validate: (p, { produced }) => produced("quote").some((q: { price: number }) => q.price === p) || "Get a quote first" }) });
+    const v = new Validator(root, opts({ produced: () => quotes }));
+    let pass = await v.pass(JSON.stringify({ price: 7 }));
+    if (pass.kind !== "checked") throw new Error();
+    expect(pass.statuses.price?.message).toBe("Get a quote first");
+    quotes.push({ price: 7 });
+    pass = await v.pass(JSON.stringify({ price: 7 }));
+    if (pass.kind !== "checked") throw new Error();
+    expect(pass.statuses.price).toBeUndefined();
+  });
+});

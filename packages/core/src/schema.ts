@@ -78,8 +78,8 @@ function make<T, R>(kind: Kind, props: Record<string, unknown>): Node<T, R> {
   } as unknown as Node<T, R>;
 }
 
-type Scalar<T> = <L = never>(
-  opts?: Options<T, [L] extends [never] ? T : L> & { lookup?: Lookup<any, L>; strict?: boolean },
+type Scalar<T> = <L = never, I extends Fields = Fields>(
+  opts?: Options<T, [L] extends [never] ? T : L> & { lookup?: Lookup<I, L>; strict?: boolean },
 ) => Node<T, [L] extends [never] ? T : L>;
 
 const scalar =
