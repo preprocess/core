@@ -1037,7 +1037,7 @@ export class Core {
           replay: "safe",
           // A call that can need approval is made by the model directly, never from a script.
           ...(def.approval ? { callers: ["model" as const] } : {}),
-          structuredOutputSchema: {},
+          structuredOutputSchema: def.output ? jsonSchema(isNode(def.output) ? def.output : schema.group(def.output)) : {},
           execute: async (args: unknown, api, context) => {
             const approver =
               typeof def.approval === "function"
@@ -1080,6 +1080,9 @@ export class Core {
       tools.push(
         defineTool({
           name: "lookup",
+          callers: ["model" as const],
+          // Lookups only read, so one interrupted by a restart runs again.
+          replay: "safe",
           description: `Search for candidate values for a field. Pass the field and its inputs; the results are written to a file under results/ and you get its path. A lookup doesn't set the answer: read the file, then write the chosen value into answers.json. Lookups and their inputs:\n${lines.join("\n")}`,
           parameters: { type: "object", properties: { field: { type: "string", enum: lookupFields.map((f) => f.pattern) } }, required: ["field"], additionalProperties: true } as never,
           execute: async (args: unknown, api, context) => {
@@ -1131,8 +1134,9 @@ export class Core {
     tools.push(
       defineTool({
         name: "call",
+        callers: ["model" as const],
         description:
-          'Call a person or group for help; they are notified and can answer with a message. `to` is "manager", "anyone" (anyone who works the case), "group:<name>", "starter" (who started the case), or "person:<id>" for someone who wrote in the case.',
+          'Call a person or group for help; they are notified and can answer with a message. `to` is "manager", "anyone" (anyone who works the case), "group:<name>", "starter" (who started the case), or "person:<id>" for someone who works this agent\'s cases.',
         parameters: { type: "object", properties: { to: { type: "string" }, message: { type: "string" } }, required: ["to", "message"], additionalProperties: false } as never,
         execute: async (args: unknown, api) => {
           const { to, message } = args as { to: string; message: string };
@@ -1143,8 +1147,13 @@ export class Core {
           if (to === "manager" || to === "anyone") recipient = { kind: to };
           else if (to === "starter") recipient = { kind: "person", id: started.by.id };
           else if (to.startsWith("group:") && to.length > 6) recipient = { kind: "group", name: to.slice(6) };
-          else if (to.startsWith("person:") && (writers.has(to.slice(7)) || to.slice(7) === started.by.id)) recipient = { kind: "person", id: to.slice(7) };
-          else throw new Error(`Can't call "${to}". Call "manager", "anyone", "group:<name>", "starter", or "person:<id>" for someone who wrote in the case.`);
+          else if (
+            to.startsWith("person:") &&
+            to.length > 7 &&
+            (writers.has(to.slice(7)) || to.slice(7) === started.by.id || !this.plugs.people || (await this.plugs.people.canWork({ id: to.slice(7) }, live.agent.name)))
+          )
+            recipient = { kind: "person", id: to.slice(7) };
+          else throw new Error(`Can't call "${to}". Call "manager", "anyone", "group:<name>", "starter", or "person:<id>" for someone who works this agent's cases.`);
           await this.record(live, { type: "person.called", to: recipient as Json, message }, commitOf(api));
           await this.plugs.notify?.notify({ caseId: caseOf(live.id), agent: live.agent.name, to: recipient, message });
           return { output: [{ type: "text" as const, text: `Called ${describeRecipient(recipient)}. They've been notified. If you need their answer to go on, end your turn: the case waits for their reply, which comes as a message.` }] };
@@ -1154,6 +1163,7 @@ export class Core {
     tools.push(
       defineTool({
         name: "wake",
+        callers: ["model" as const],
         description:
           "Set a wake-up: end your turn after this and the case waits, then you're woken with your reason. Give `minutes` from now, or `at` (an ISO 8601 time, such as 2026-12-11T09:00:00Z). Use it to wait for something that takes time. A message from a person wakes you sooner.",
         parameters: { type: "object", properties: { minutes: { type: "number" }, at: { type: "string" }, reason: { type: "string" } }, required: ["reason"], additionalProperties: false } as never,
@@ -1172,6 +1182,7 @@ export class Core {
     tools.push(
       defineTool({
         name: "override",
+        callers: ["model" as const],
         description: `Ask to change an answer a person set. You can't change it yourself; anyone who works the case accepts or declines. Give the path (as in ${ANSWERS_FILE}, such as total or items[0].amount), the value you propose, and why. Until it's answered, that field and every rule that reads it are blocked, and the case can't finish.`,
         parameters: { type: "object", properties: { path: { type: "string" }, value: {}, reason: { type: "string" } }, required: ["path", "value", "reason"], additionalProperties: false } as never,
         execute: async (args: unknown, api) => {
@@ -1202,6 +1213,7 @@ export class Core {
       tools.push(
         defineTool({
           name: "remember",
+          callers: ["model" as const],
           description:
             "Propose a memory: something you learned on this case that later cases of this agent should know, such as a rule or a correction a person gave. Later cases read approved memories. Keep it to one short, general statement. Never put case-specific data or personal details in it.",
           parameters: { type: "object", properties: { text: { type: "string" }, why: { type: "string" } }, required: ["text", "why"], additionalProperties: false } as never,
@@ -1225,6 +1237,7 @@ export class Core {
     tools.push(
       defineTool({
         name: "validate",
+        callers: ["model" as const],
         description: `Check ${ANSWERS_FILE} now and list every problem. Writes to ${ANSWERS_FILE} are checked automatically; use this to see the whole picture.`,
         parameters: { type: "object", properties: {}, additionalProperties: false } as never,
         execute: async (_args, api) => {
@@ -1605,6 +1618,10 @@ function caseOf(attempt: string): string {
 
 function attemptNumber(attempt: string): number {
   return Number(attempt.split(".")[1] ?? 1);
+}
+
+function isNode(value: unknown): value is Node {
+  return typeof (value as { kind?: unknown }).kind === "string";
 }
 
 function newCaseId(): string {

@@ -2,7 +2,7 @@
  * Local defaults for running the core on one machine with Node. Everything here is a plug; a host can replace any of it.
  */
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { existsSync } from "node:fs";
@@ -128,6 +128,8 @@ export function gondolinSandbox(dir: string): SandboxPlug {
         );
       }
       const root = await prepareRoot(dir, spec);
+      const pidFile = join(resolve(dir), `${safe(spec.caseId)}.vm.pid`);
+      await stopLeftoverVm(pidFile);
       const { VM, RealFSProvider, ReadonlyProvider, createHttpHooks } = await import("@earendil-works/gondolin");
       const { httpHooks } = createHttpHooks(networkPolicy(spec.network));
       const size = SANDBOX_SIZES[spec.size];
@@ -149,7 +151,12 @@ export function gondolinSandbox(dir: string): SandboxPlug {
               [join(root, "skills")]: new ReadonlyProvider(new RealFSProvider(join(root, "skills"))),
             },
           },
-        } as never).then((v: InstanceType<typeof VM>) => (vm = v)));
+        } as never).then(async (v: InstanceType<typeof VM>) => {
+          await (v as unknown as { start(): Promise<void> }).start();
+          const pid = claimQemuChild();
+          if (pid) await writeFile(pidFile, String(pid));
+          return (vm = v);
+        }));
       const exec: ExecutionEnv["exec"] = async (command, options, context) => {
         const machine = await start();
         return runInVm(machine as never, root, command, options, context) as ReturnType<ExecutionEnv["exec"]>;
@@ -160,6 +167,7 @@ export function gondolinSandbox(dir: string): SandboxPlug {
         vm = undefined;
         starting = undefined;
         await v?.close();
+        await rm(pidFile, { force: true });
       });
     },
   };
@@ -200,6 +208,45 @@ export function localPlugs(options: { dir?: string; sandbox?: "gondolin" | "bare
     codemode: new CodemodeSandbox(),
     sql: sqliteDatabase(join(dir, "index.sqlite")),
   };
+}
+
+const claimed = new Set<number>();
+
+/** The qemu process this process started last and no sandbox has claimed yet. */
+function claimQemuChild(): number | undefined {
+  let listing = "";
+  try {
+    listing = execFileSync("ps", ["-A", "-o", "pid=,ppid=,command="], { encoding: "utf8" });
+  } catch {
+    return undefined;
+  }
+  const pids = listing
+    .split("\n")
+    .map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l))
+    .filter((m): m is RegExpExecArray => m !== null && Number(m[2]) === process.pid && /qemu-system/.test(m[3]!))
+    .map((m) => Number(m[1]))
+    .filter((pid) => !claimed.has(pid));
+  const pid = pids.at(-1);
+  if (pid) claimed.add(pid);
+  return pid;
+}
+
+/** Stops a VM that a process that died left running for this sandbox, if its pid is still a qemu process. */
+async function stopLeftoverVm(pidFile: string): Promise<void> {
+  if (!existsSync(pidFile)) return;
+  const pid = Number(await readFile(pidFile, "utf8"));
+  await rm(pidFile, { force: true });
+  if (!Number.isInteger(pid) || pid <= 0 || claimed.has(pid)) return;
+  let command = "";
+  try {
+    command = execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
+  } catch {
+    return;
+  }
+  if (!/qemu-system/.test(command)) return;
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {}
 }
 
 /** Reads a Dockerfile into a sandbox image. Its folder is the build context. */

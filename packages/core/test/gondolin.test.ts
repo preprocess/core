@@ -46,3 +46,35 @@ run("the Gondolin sandbox", () => {
   }, 180_000);
 });
 
+
+run("a VM left by a killed process", () => {
+  it("is stopped when the case's sandbox opens again", async () => {
+    const { mkdtempSync, readFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { spawn } = await import("node:child_process");
+    const { gondolinSandbox } = await import("../src/node/index.ts");
+    const dir = mkdtempSync(join(tmpdir(), "left-"));
+    const child = spawn(process.execPath, [new URL("./fixtures/hold-vm.ts", import.meta.url).pathname, dir], { stdio: ["ignore", "pipe", "inherit"] });
+    await new Promise<void>((resolve, reject) => {
+      child.stdout.on("data", (d) => String(d).includes("ready") && resolve());
+      child.on("exit", (code) => reject(new Error(`exited ${code}`)));
+    });
+    const pid = Number(readFileSync(join(dir, "c_left.1.vm.pid"), "utf8"));
+    child.kill("SIGKILL");
+    await new Promise((r) => setTimeout(r, 500));
+    const alive = (p: number) => {
+      try {
+        process.kill(p, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    expect(alive(pid)).toBe(true);
+    const sandbox = await gondolinSandbox(dir).open({ caseId: "c_left.1", size: "small", network: "default", input: [] });
+    for (let i = 0; i < 50 && alive(pid); i++) await new Promise((r) => setTimeout(r, 100));
+    expect(alive(pid)).toBe(false);
+    await sandbox.destroy();
+  }, 120_000);
+});

@@ -20,6 +20,8 @@ export interface ToolDefinition<I extends Fields = Fields, O = unknown> {
   readonly description: string;
   readonly input: I;
   readonly run: (input: Values<I>, ctx: ToolContext) => O | Promise<O>;
+  /** The shape of what `run` returns, as fields or one schema node. Code mode scripts see it as the call's type. */
+  readonly output?: Fields | Node;
   /** Who must approve a call before it runs. A function decides per call; returning nothing means no approval. */
   readonly approval?: Approver | ((input: Values<I>, ctx: { answers: any; metadata: Readonly<Record<string, unknown>> }) => Approver | undefined | null);
 }
