@@ -17,6 +17,7 @@ import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SANDBOX_SIZES, type Network, type Skill } from "../agent.ts";
+import { vmEnv } from "./vm-env.ts";
 import type { FilesPlug, Plugs, Sandbox, SandboxPlug, SandboxSpec, SecretsPlug, StoragePlug } from "../plugs.ts";
 
 /** One SQLite file per case under `dir`. */
@@ -108,9 +109,8 @@ export function bareSandbox(dir: string): SandboxPlug {
 
 /**
  * Gondolin micro-VMs (https://github.com/earendil-works/gondolin). The case folder is mounted into the VM at the same
- * path; `input/`, `case/`, `results/` and `skills/` are mounted read-only. File tools work on the folder from the host, behind a check that
- * keeps every path inside it; commands run in the VM. The network setting is enforced by Gondolin's host-side
- * HTTP policy.
+ * path; `input/`, `case/`, `results/` and `skills/` are mounted read-only. File tools and commands both run in the VM.
+ * The network setting is enforced by Gondolin's host-side HTTP policy.
  */
 export function gondolinSandbox(dir: string): SandboxPlug {
   return {
@@ -146,7 +146,7 @@ export function gondolinSandbox(dir: string): SandboxPlug {
         const machine = await start();
         return runInVm(machine as never, root, command, options, context) as ReturnType<ExecutionEnv["exec"]>;
       };
-      const env = guardedEnv(root, new NodeExecutionEnv({ cwd: root }), exec);
+      const env = vmEnv(root, async () => (await start()).fs as never, exec);
       return folderSandbox(root, env, async () => {
         const v = vm ?? (starting ? await starting.catch(() => undefined) : undefined);
         vm = undefined;
