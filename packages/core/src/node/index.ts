@@ -1,9 +1,10 @@
 /**
  * Local defaults for running the core on one machine with Node. Everything here is a plug; a host can replace any of it.
  */
-import { chmod, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
 import { existsSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
@@ -224,8 +225,10 @@ function buildImage(dir: string, image: Image): Promise<string> {
       const keg = ["/opt/homebrew/opt/e2fsprogs/sbin", "/usr/local/opt/e2fsprogs/sbin"].find((p) => existsSync(p));
       if (keg && !onPath("mke2fs")) process.env.PATH = `${keg}${delimiter}${process.env.PATH ?? ""}`;
       const tag = `preprocess-image:${hash}`;
+      // Without a context, an empty folder, so docker doesn't send the current folder.
+      const context = image.context ?? (await mkdtemp(join(tmpdir(), "preprocess-image-")));
       await new Promise<void>((done, fail) => {
-        const child = spawn("docker", ["build", "-q", "-t", tag, "-f", "-", image.context ?? "."], { stdio: ["pipe", "ignore", "pipe"] });
+        const child = spawn("docker", ["build", "-q", "-t", tag, "-f", "-", context], { stdio: ["pipe", "ignore", "pipe"] });
         let stderr = "";
         child.stderr.on("data", (d) => (stderr += d));
         child.on("error", fail);
