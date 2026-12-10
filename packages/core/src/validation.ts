@@ -62,7 +62,8 @@ export class Validator {
     private readonly options: ValidatorOptions,
   ) {}
 
-  async pass(text: string, opts: { final?: boolean; fresh?: boolean } = {}): Promise<Pass> {
+  /** `held`: paths that are blocked for a reason outside the answers; rules that read them are blocked too. */
+  async pass(text: string, opts: { final?: boolean; fresh?: boolean; held?: Readonly<Record<string, string>> } = {}): Promise<Pass> {
     let answers: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(text);
@@ -101,6 +102,7 @@ export class Validator {
       }
     };
     await walk(this.root, answers, "");
+    for (const [path, message] of Object.entries(opts.held ?? {})) statuses[path] = { state: "blocked", message };
 
     // 2. Lookup fields: find the item behind each value.
     const found: Record<string, unknown> = {};

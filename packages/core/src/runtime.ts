@@ -95,6 +95,8 @@ interface LiveCase {
   readonly produced: Map<string, unknown[]>;
   /** Answers a person set, by path. */
   readonly edited: Map<string, { value: unknown; by: string }>;
+  /** Open override requests, by path. */
+  readonly held: Map<string, string>;
   lookupCount: number;
   answersVersion: number;
   lastChecked?: string;
@@ -509,7 +511,7 @@ export class Core {
     const secret = await this.secretsFor(agent);
     const live = {
       id, agent, root, metadata, sandbox,
-      lookups: new Map(), produced: new Map(), edited: new Map(), lookupCount: 0, answersVersion: 0,
+      lookups: new Map(), produced: new Map(), edited: new Map(), held: new Map(), lookupCount: 0, answersVersion: 0,
       lastEntry: 0, turns: 0, stopping: false,
     } as unknown as LiveCase;
     Object.assign(live, {
@@ -562,9 +564,11 @@ export class Core {
       if (e.type === "tool.produced") live.produced.set(e.tool, [...(live.produced.get(e.tool) ?? []), e.value]);
       if (e.type === "answers.validated") live.answersVersion = e.version;
       if (e.type === "answers.edited") for (const [path, value] of Object.entries(e.values)) live.edited.set(path, { value, by: e.by.id });
-      if (e.type === "override.answered" && e.accept) {
-        const asked = (await allEntries(conversation)).map((x) => (EventEntry.is(x) ? (x.data as RecordedEvent) : undefined)).find((x) => x?.type === "override.requested" && x.id === e.id);
-        if (asked?.type === "override.requested") live.edited.delete(asked.path);
+      if (e.type === "override.requested") live.held.set(e.path, e.id);
+      if (e.type === "override.answered") {
+        const path = [...live.held].find(([, id]) => id === e.id)?.[0];
+        if (path !== undefined) live.held.delete(path);
+        if (path !== undefined && e.accept) live.edited.delete(path);
       }
     }
 
@@ -696,7 +700,8 @@ export class Core {
     const kept = await this.keepEdits(live, text);
     if (kept) text = kept.text;
     live.lastChecked = text;
-    let pass = await live.validator.pass(text, { final: options.final, fresh: options.final });
+    const held = Object.fromEntries([...live.held.keys()].map((p) => [p, "waits for an answer to the agent's override request"]));
+    let pass = await live.validator.pass(text, { final: options.final, fresh: options.final, held });
     if (pass.kind === "crashed") return pass;
     if (kept) pass = { ...pass, report: [...kept.report, ...pass.report] };
     const before = live.lastPass;
@@ -770,6 +775,7 @@ export class Core {
     const live = await this.revive(caseId);
     if (!live?.sandbox) throw new Error(`Case ${caseId} can't be opened`);
     await this.record(live, { type: "override.answered", id: overrideId, accept: answer.accept, by: personJson(answer.by) });
+    live.held.delete(asked.path);
     const who = answer.by.name ?? answer.by.id;
     if (answer.accept) {
       live.edited.delete(asked.path);
@@ -778,8 +784,8 @@ export class Core {
       setAt(answers, asked.path, asked.value);
       const w = await live.sandbox.env.writeFile(join(live.sandbox.root, ANSWERS_FILE), JSON.stringify(answers, null, 2) + "\n", ctx);
       if (!w.ok) throw w.error;
-      await this.check(live, { force: true });
     }
+    await this.check(live, { force: true });
     const note = answer.accept
       ? `${who} accepted your override: ${asked.path} is now ${JSON.stringify(asked.value)}, and you can change it again.`
       : `${who} declined your override of ${asked.path}; their value stands.`;
@@ -963,7 +969,7 @@ export class Core {
     tools.push(
       defineTool({
         name: "override",
-        description: `Ask to change an answer a person set. You can't change it yourself; anyone who works the case accepts or declines. Give the path (as in ${ANSWERS_FILE}, such as total or items[0].amount), the value you propose, and why. Keep working meanwhile.`,
+        description: `Ask to change an answer a person set. You can't change it yourself; anyone who works the case accepts or declines. Give the path (as in ${ANSWERS_FILE}, such as total or items[0].amount), the value you propose, and why. Until it's answered, that field and every rule that reads it are blocked, and the case can't finish.`,
         parameters: { type: "object", properties: { path: { type: "string" }, value: {}, reason: { type: "string" } }, required: ["path", "value", "reason"], additionalProperties: false } as never,
         execute: async (args: unknown, api) => {
           const { path, value, reason } = args as { path: string; value: unknown; reason: string };
@@ -972,9 +978,19 @@ export class Core {
           const node = nodeAt(live.root, patternOf(path));
           const problem = node && value !== null && value !== undefined ? await live.validator.shapeProblem(node, value) : undefined;
           if (problem) throw new Error(`value ${problem}`);
+          if (live.held.has(path)) throw new Error(`There's already an open request to override ${path}`);
           const id = `${live.id}/${api.taskId}`;
           await this.record(live, { type: "override.requested", id, path, value: JSON.parse(JSON.stringify(value ?? null)) as Json, reason }, commitOf(api));
-          return { output: [{ type: "text" as const, text: `Asked to change ${path}. ${set.by}'s value stands until someone accepts; you'll be told the answer. Carry on.` }] };
+          live.held.set(path, id);
+          await this.check(live, { force: true, commit: commitOf(api) });
+          return {
+            output: [
+              {
+                type: "text" as const,
+                text: `Asked to change ${path}. Until someone answers, ${path} and every rule that reads it are blocked and the case can't finish: don't build on ${path}. Work on what doesn't depend on it, or end your turn; you'll be told the answer.`,
+              },
+            ],
+          };
         },
       }),
     );
