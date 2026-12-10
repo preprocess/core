@@ -90,7 +90,6 @@ export const SANITY_HOSTS: readonly string[] = [
   "github.com",
   "*.github.com",
   "*.githubusercontent.com",
-  "dl-cdn.alpinelinux.org",
 ];
 
 /**

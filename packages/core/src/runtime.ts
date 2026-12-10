@@ -708,10 +708,10 @@ export class Core {
           const data = await api.env.readBinaryFile(join(api.env.cwd, path.replace(/^\/+/, "")), context).catch(() => undefined);
           const head = data?.ok ? data.value.subarray(0, 8000) : undefined;
           if (head && new TextDecoder().decode(head.subarray(0, 5)) === "%PDF-") {
-            return { output: [{ type: "text" as const, text: `${path} is a PDF; read only handles text files and images. Extract its text with a command, for example \`pdftotext ${path} -\` (install it with \`apk add poppler-utils\`).` }], isError: true };
+            return { output: [{ type: "text" as const, text: `${path} is a PDF; read only handles text files and images.` }], isError: true };
           }
           if (head?.includes(0)) {
-            return { output: [{ type: "text" as const, text: `${path} is a binary file; read only handles text files and images. Use a command to inspect or convert it.` }], isError: true };
+            return { output: [{ type: "text" as const, text: `${path} is a binary file; read only handles text files and images.` }], isError: true };
           }
         }
         return tool.execute(args, api, context);
