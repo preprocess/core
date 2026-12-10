@@ -54,6 +54,8 @@ export interface CoreOptions {
 
 export interface StartCaseRequest {
   readonly agent: string;
+  /** Where the case runs, such as "production" or "staging". Default "development". */
+  readonly environment?: string;
   readonly metadata?: Record<string, unknown>;
   readonly files?: readonly CaseFile[];
   readonly by: Person;
@@ -64,6 +66,7 @@ export type CaseStatus = "running" | "waiting" | "finished" | "failed";
 export interface CaseView {
   readonly id: string;
   readonly agent: string;
+  readonly environment: string;
   readonly status: CaseStatus;
   readonly waiting?: { readonly reason: WaitReason; readonly detail?: string };
   readonly failure?: { readonly reason: string; readonly detail?: string };
@@ -88,7 +91,6 @@ interface LiveCase {
   /** Lookup results by field pattern, then by key. */
   readonly lookups: Map<string, Map<string, unknown>>;
   readonly produced: Map<string, unknown[]>;
-  readonly secrets: Map<string, string>;
   lookupCount: number;
   answersVersion: number;
   lastChecked?: string;
@@ -136,19 +138,25 @@ export class Core {
       if (!/^[^/\\]+$/.test(f.name) || f.name === "." || f.name === "..") throw new Error(`File name "${f.name}" must be a plain name`);
     }
 
+    const environment = request.environment ?? "development";
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(environment)) throw new Error(`Environment "${environment}" must be lowercase letters, digits and dashes`);
     const id = newCaseId();
+    const prepared = agent.prepare ? await this.runPrepare(id, agent, metadata) : {};
     for (const f of request.files ?? []) await this.plugs.files.put(id, `input/${f.name}`, f.data);
+    for (const [name, data] of Object.entries(prepared)) await this.plugs.files.put(id, `case/data/${name}`, data);
     const allowed = await (this.plugs.mayContinue ?? ALWAYS_CONTINUE).check(id, agent.name);
     const storage = await this.plugs.storage.open(id);
     const sandbox = allowed.ok ? await this.openSandbox(id, agent, request.files ?? []) : undefined;
-    if (sandbox) await this.prepareFolder(sandbox, root, metadata, true, agent);
+    if (sandbox) await this.prepareFolder(sandbox, root, metadata, true, agent, id);
 
     const started: RecordedEvent = {
       type: "case.started",
       agent: agent.name,
       version: fingerprint(agent),
       metadata: metadata as Record<string, Json>,
+      environment,
       files: (request.files ?? []).map((f) => f.name),
+      prepared: Object.keys(prepared),
       by: request.by.name ? { id: request.by.id, name: request.by.name } : { id: request.by.id },
     };
     const live = await this.openCase(id, agent, root, metadata, storage, sandbox, started);
@@ -278,7 +286,7 @@ export class Core {
     const files: CaseFile[] = [];
     for (const name of started.files) files.push({ name, data: (await this.plugs.files.get(id, `input/${name}`)) ?? new Uint8Array() });
     const sandbox = allowed.ok ? await this.openSandbox(id, agent, files) : undefined;
-    if (sandbox) await this.prepareFolder(sandbox, root, started.metadata, false, agent);
+    if (sandbox) await this.prepareFolder(sandbox, root, started.metadata, false, agent, id);
     const live = await this.openCase(id, agent, root, started.metadata, storage, sandbox, undefined);
     if (!allowed.ok) {
       await this.record(live, { type: "case.waiting", reason: "not_allowed", detail: allowed.reason });
@@ -391,7 +399,47 @@ export class Core {
     return this.plugs.sandbox.open({ caseId: id, size: agent.sandbox?.size ?? "small", network: agent.sandbox?.network ?? "default", input: files });
   }
 
-  private async prepareFolder(sandbox: Sandbox, root: Node, metadata: Record<string, unknown>, fresh: boolean, agent?: Agent): Promise<void> {
+  /** Runs the agent's `prepare` and turns its result into files. */
+  private async runPrepare(id: string, agent: Agent, metadata: Record<string, unknown>): Promise<Record<string, Uint8Array>> {
+    const secrets = await this.secretsFor(agent);
+    let result: Record<string, unknown>;
+    try {
+      result = await agent.prepare!({ metadata: metadata as never }, { caseId: id, metadata, signal: new AbortController().signal, secret: secrets });
+    } catch (error) {
+      throw new Error(`The agent's prepare failed, so the case didn't start: ${(error as Error)?.message ?? error}`);
+    }
+    const out: Record<string, Uint8Array> = {};
+    for (const [name, value] of Object.entries(result ?? {})) {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) throw new Error(`prepare: file name "${name}" may only use letters, digits, dots, dashes and underscores`);
+      out[name] =
+        value instanceof Uint8Array ? value : new TextEncoder().encode(typeof value === "string" ? value : JSON.stringify(value ?? null, null, 2) + "\n");
+    }
+    return out;
+  }
+
+  /** The agent's named secrets, as tools and `prepare` read them. */
+  private async secretsFor(agent: Agent): Promise<(name: string) => string> {
+    const values = new Map<string, string>();
+    for (const name of agent.secrets ?? []) {
+      const value = await this.plugs.secrets.get(agent.name, name);
+      if (value !== undefined) values.set(name, value);
+    }
+    return (name: string) => {
+      if (!(agent.secrets ?? []).includes(name)) throw new Error(`Secret "${name}" isn't named in the agent's secrets`);
+      const value = values.get(name);
+      if (value === undefined) throw new Error(`Secret "${name}" has no value`);
+      return value;
+    };
+  }
+
+  private async prepareFolder(sandbox: Sandbox, root: Node, metadata: Record<string, unknown>, fresh: boolean, agent?: Agent, caseId?: string): Promise<void> {
+    if (caseId) {
+      for (const path of await this.plugs.files.list(caseId)) {
+        if (!path.startsWith("case/data/")) continue;
+        const data = await this.plugs.files.get(caseId, path);
+        if (data) await sandbox.writeProtected(path, data);
+      }
+    }
     for (const skill of agent?.skills ?? []) {
       for (const [path, content] of Object.entries(skill.files)) await sandbox.writeProtected(`skills/${skill.name}/${path}`, content);
     }
@@ -414,22 +462,12 @@ export class Core {
     sandbox: Sandbox | undefined,
     started: RecordedEvent | undefined,
   ): Promise<LiveCase> {
-    const secrets = new Map<string, string>();
-    for (const name of agent.secrets ?? []) {
-      const value = await this.plugs.secrets.get(agent.name, name);
-      if (value !== undefined) secrets.set(name, value);
-    }
+    const secret = await this.secretsFor(agent);
     const live = {
-      id, agent, root, metadata, sandbox, secrets,
+      id, agent, root, metadata, sandbox,
       lookups: new Map(), produced: new Map(), lookupCount: 0, answersVersion: 0,
       lastEntry: 0, turns: 0, stopping: false,
     } as unknown as LiveCase;
-    const secret = (name: string) => {
-      if (!(agent.secrets ?? []).includes(name)) throw new Error(`Secret "${name}" isn't named in the agent's secrets`);
-      const value = secrets.get(name);
-      if (value === undefined) throw new Error(`Secret "${name}" has no value`);
-      return value;
-    };
     Object.assign(live, {
       validator: new Validator(root, {
         metadata,
@@ -455,7 +493,7 @@ export class Core {
       agent: {
         model: { provider: provider!, modelId: rest.join("/") },
         cwd: sandbox?.root,
-        instructions: instructions(agent, root),
+        instructions: instructions(agent, root, (started as Extract<RecordedEvent, { type: "case.started" }> | undefined)?.prepared ?? []),
         maxTurns: agent.turnLimit?.turns ?? DEFAULT_TURN_LIMIT,
         ...(agent.compaction ? { compaction: agent.compaction } : {}),
       },
@@ -534,6 +572,7 @@ export class Core {
     await upsertCase(db, {
       id: view.id,
       agent: view.agent,
+      environment: view.environment,
       status: view.status,
       ...(view.waiting ? { waiting: view.waiting } : {}),
       waitingOn,
@@ -995,7 +1034,7 @@ function readTracker(value: unknown, path: string, reads: Map<string, true>): an
   });
 }
 
-function instructions(agent: Agent, root: Node): string {
+function instructions(agent: Agent, root: Node, prepared: readonly string[]): string {
   const hasLookups = fieldsOf(root).some((f) => f.node.lookup);
   return [
     "You work on one case. Your working folder is the case folder:",
@@ -1003,6 +1042,7 @@ function instructions(agent: Agent, root: Node): string {
     "- case/answers.d.ts describes the answers to fill in, as a TypeScript interface. case/metadata.json holds the case's metadata. case/status.json lists current problems.",
     `- ${ANSWERS_FILE} is where you write the answers, as JSON matching case/answers.d.ts.`,
     "- output/ is for files you make. A file field holds a path such as output/report.pdf.",
+    ...(prepared.length > 0 ? [`- case/data/ holds data loaded for this case: ${prepared.join(", ")}.`] : []),
     ...(hasLookups ? ["- results/ holds the results of the lookup tool."] : []),
     ...((agent.skills ?? []).length > 0
       ? ["- skills/ holds skills: instructions and files for particular kinds of work. Read a skill's SKILL.md when the task calls for it:", ...(agent.skills ?? []).map((k) => `  - skills/${k.name}/SKILL.md: ${skillDescription(k)}`)]
@@ -1088,7 +1128,7 @@ function buildView(id: string, entries: EntryRecord[]): CaseView {
     status = "waiting";
     waiting = { reason: "approval", detail: approvals.map((a) => `${a.tool} needs ${describeApprover(a.approver)}`).join("; ") };
   }
-  return { id, agent: started.agent, status, ...(waiting ? { waiting } : {}), ...(failure ? { failure } : {}), answers, answersVersion, problems, outputs, approvals, events };
+  return { id, agent: started.agent, environment: started.environment ?? "development", status, ...(waiting ? { waiting } : {}), ...(failure ? { failure } : {}), answers, answersVersion, problems, outputs, approvals, events };
 }
 
 function describeRecipient(r: Recipient): string {

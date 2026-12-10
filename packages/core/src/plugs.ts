@@ -53,7 +53,7 @@ export interface Sandbox {
   /** How tools touch the machine: pi-durable's environment interface. */
   readonly env: ExecutionEnv;
   /** Write a file under `case/`, `results/` or `skills/`, which the agent can read but not change. */
-  writeProtected(path: string, content: string): Promise<void>;
+  writeProtected(path: string, content: string | Uint8Array): Promise<void>;
   /** Stop the machine. Its files stay until `destroy`. */
   sleep(): Promise<void>;
   /** Delete the machine and its files. */

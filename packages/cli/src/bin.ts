@@ -10,11 +10,11 @@ import { localPlugs } from "@preprocess/core/node";
 
 const HELP = `preprocess: run agents on your machine
 
-  preprocess dev <agent.ts> [--file <path>]... [--meta key=value]... [--as <person>]
+  preprocess dev <agent.ts> [--file <path>]... [--meta key=value]... [--as <person>] [--env <environment>]
       Start a case and follow it to the end.
   preprocess resume <agent.ts> <case-id> [--as <person>]
       Pick up a case: one whose process stopped, or one waiting for an approval, a sign-off, a continue or a message.
-  preprocess list [--agent <name>] [--status <status>] [--waiting-on <person>] [--text <words>] [--meta key=value]...
+  preprocess list [--agent <name>] [--env <environment>] [--status <status>] [--waiting-on <person>] [--text <words>] [--meta key=value]...
       List cases, newest activity first.
   preprocess reindex
       Rebuild the case list from every case's record.
@@ -39,6 +39,7 @@ const { values, positionals } = parseArgs({
     agent: { type: "string" },
     status: { type: "string" },
     "waiting-on": { type: "string" },
+    env: { type: "string" },
     text: { type: "string" },
   },
 });
@@ -85,7 +86,7 @@ function short(value: unknown, max = 120): string {
 function print(event: CaseEvent): void {
   switch (event.type) {
     case "case.started":
-      return console.log(`▸ case ${caseId} started (${event.agent}, sandbox: ${sandbox}, by ${event.by.id})`);
+      return console.log(`▸ case ${caseId} started (${event.agent}, ${event.environment}, sandbox: ${sandbox}, by ${event.by.id})${event.prepared.length ? `\n    prepared case/data/: ${event.prepared.join(", ")}` : ""}`);
     case "case.resumed":
       return console.log(`▸ case resumed`);
     case "turn": {
@@ -267,7 +268,7 @@ if (command === "dev") {
     metadata[pair.slice(0, at)] = value;
   }
   const files = await Promise.all((values.file ?? []).map(async (p) => ({ name: basename(p), data: new Uint8Array(await readFile(p)) })));
-  const { id } = await core.startCase({ agent: agent.name, metadata, files, by: person });
+  const { id } = await core.startCase({ agent: agent.name, metadata, files, by: person, ...(values.env ? { environment: values.env } : {}) });
   caseId = id;
   const before = (await core.getCase(id)).events;
   for (const e of before) print(e);
@@ -305,6 +306,7 @@ if (command === "dev") {
   }
   const rows = await core.listCases({
     ...(values.agent ? { agent: values.agent } : {}),
+    ...(values.env ? { environment: values.env } : {}),
     ...(values.status ? { status: values.status } : {}),
     ...(values["waiting-on"] ? { waitingOn: { id: values["waiting-on"] } } : {}),
     ...(values.text ? { text: values.text } : {}),
