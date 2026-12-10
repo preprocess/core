@@ -808,8 +808,11 @@ export class Core {
     }
     const reason = before.waiting?.reason;
     if (reason === "signoff") {
-      const pass = live.lastPass;
-      if (pass && pass.kind === "checked") {
+      const pass = await this.check(live, { final: true });
+      if (pass?.kind === "checked" && !pass.complete) {
+        const problems = Object.entries(pass.statuses).map(([p, s]) => `- ${p}: ${label(s)}`);
+        await this.record(live, { type: "case.waiting", reason: "unfinished", detail: problems.join("\n") });
+      } else if (pass?.kind === "checked") {
         const completion = live.agent.completion ? live.agent.completion({ answers: substitute(pass.answers, pass.found) as never, metadata: live.metadata as never }) : { kind: "signoff" as const, approver: { kind: "anyone" as const } };
         const approver: Approver = completion.kind === "automatic" ? { kind: "anyone" } : completion.approver;
         await this.record(live, { type: "signoff.requested", version: live.answersVersion, approver: approver as Approver & Json });
@@ -966,6 +969,9 @@ export class Core {
           const { path, value, reason } = args as { path: string; value: unknown; reason: string };
           const set = live.edited.get(path);
           if (!set) throw new Error(`No person set ${path}; change it in ${ANSWERS_FILE} yourself.`);
+          const node = nodeAt(live.root, patternOf(path));
+          const problem = node && value !== null && value !== undefined ? await live.validator.shapeProblem(node, value) : undefined;
+          if (problem) throw new Error(`value ${problem}`);
           const id = `${live.id}/${api.taskId}`;
           await this.record(live, { type: "override.requested", id, path, value: JSON.parse(JSON.stringify(value ?? null)) as Json, reason }, commitOf(api));
           return { output: [{ type: "text" as const, text: `Asked to change ${path}. ${set.by}'s value stands until someone accepts; you'll be told the answer. Carry on.` }] };

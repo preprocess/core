@@ -219,7 +219,8 @@ export class Validator {
     return { kind: "checked", answers, statuses, found, report, complete };
   }
 
-  private async shapeProblem(node: Node, value: unknown): Promise<string | undefined> {
+  /** What is wrong with a value's type or form for this field, if anything. */
+  async shapeProblem(node: Node, value: unknown): Promise<string | undefined> {
     switch (node.kind) {
       case "group":
         return typeof value === "object" && !Array.isArray(value) ? undefined : "must be an object";

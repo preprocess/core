@@ -57,6 +57,24 @@ describe("people editing answers", () => {
     expect(JSON.stringify(user?.model)).toContain('sam set note to \\"from sam\\"');
   });
 
+  it("refuses an override of the wrong type, and an invalid edit leaves sign-off for unfinished work", async () => {
+    const { faux, plugs } = setup();
+    const core = createCore({ agents: [agent], plugs });
+    faux.setResponses([writeAnswers({ total: 50, note: "a" }), say("Done.")]);
+    const { id } = await core.startCase({ agent: "ed", by: { id: "sam" } });
+    await core.settled(id);
+    await core.editAnswers(id, { by: { id: "sam" }, values: { total: 70 } });
+    faux.setResponses([call("override", { path: "total", value: "60", reason: "r" }), say("Done.")]);
+    await core.message(id, { by: { id: "sam" }, text: "Check." });
+    let view = await core.settled(id);
+    expect((view.events.find((e) => e.type === "tool.result" && e.name === "override") as { isError: boolean; text: string }).text).toContain("value must be a number");
+    expect(view.overrides).toEqual([]);
+    await core.editAnswers(id, { by: { id: "sam" }, values: { total: "lots" } });
+    view = await core.getCase(id);
+    expect(view.waiting?.reason).toBe("unfinished");
+    await expect(core.signOff(id, { by: { id: "sam" }, answersVersion: view.answersVersion })).rejects.toThrow(/isn't waiting for sign-off/);
+  });
+
   it("refuses an unknown field", async () => {
     const { faux, plugs } = setup();
     const core = createCore({ agents: [agent], plugs });
