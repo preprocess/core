@@ -16,7 +16,7 @@ export function fingerprint(agent: Agent): string {
     completion: agent.completion?.toString() ?? null,
     tools: Object.fromEntries(Object.entries(agent.tools ?? {}).map(([n, t]) => [n, { d: t.description, i: source(t.input), r: t.run.toString() }])),
     turnLimit: agent.turnLimit ?? null,
-    sandbox: agent.sandbox ?? null,
+    sandbox: agent.sandbox ? { ...agent.sandbox, image: agent.sandbox.image?.dockerfile ?? null } : null,
     secrets: agent.secrets ?? [],
     compaction: agent.compaction ?? null,
     extensions: (agent.extensions ?? []).map((e) => e.name),

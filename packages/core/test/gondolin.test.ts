@@ -45,3 +45,30 @@ run("the Gondolin sandbox", () => {
     expect(new TextDecoder().decode(await plugs.files.get(`${id}.1`, "output/r.txt"))).toBe("42\n");
   }, 180_000);
 });
+
+run("a custom image", () => {
+  it("builds the agent's Dockerfile once and runs the case in it", async () => {
+    const { faux, plugs } = setup("gondolin");
+    const agent = defineAgent({
+      name: "img",
+      model: "faux/m",
+      instructions: "Work.",
+      completion: () => automatic(),
+      answers: schema.group({ result: schema.text() }),
+      sandbox: { image: { dockerfile: "FROM python:3.12-slim\nRUN pip install --no-cache-dir tabulate==0.9.0\n" } },
+    });
+    const core = createCore({ agents: [agent], plugs });
+    faux.setResponses([
+      call("bash", { command: "python3 -c 'import tabulate; print(tabulate.__version__)'; head -1 /etc/os-release; cat input/a.txt" }),
+      writeAnswers({ result: "ok" }),
+      say("Done."),
+    ]);
+    const { id } = await core.startCase({ agent: "img", files: [{ name: "a.txt", data: new TextEncoder().encode("hello") }], by: { id: "sam" } });
+    const view = await core.settled(id);
+    const out = (view.events.find((e) => e.type === "tool.result") as { text: string }).text;
+    expect(out).toContain("0.9.0");
+    expect(out).toContain("Debian");
+    expect(out).toContain("hello");
+    expect(view.status).toBe("finished");
+  }, 600_000);
+});

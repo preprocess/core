@@ -1,7 +1,9 @@
 /**
  * Local defaults for running the core on one machine with Node. Everything here is a plug; a host can replace any of it.
  */
-import { chmod, lstat, mkdir, readdir, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
@@ -16,7 +18,7 @@ import { ExecutionError, FileError, err, ok, type ExecutionEnv, type ShellExecOp
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SANDBOX_SIZES, type Network, type Skill } from "../agent.ts";
+import { SANDBOX_SIZES, type Image, type Network, type Skill } from "../agent.ts";
 import { vmEnv } from "./vm-env.ts";
 import { SqliteDialect, type Dialect } from "kysely";
 import { DatabaseSync } from "node:sqlite";
@@ -102,6 +104,7 @@ export function bareSandbox(dir: string): SandboxPlug {
   return {
     name: "bare",
     async open(spec) {
+      if (spec.image) throw new Error("The bare sandbox runs on this machine and can't use the agent's image; use the gondolin sandbox");
       const root = await prepareRoot(dir, spec);
       const env = guardedEnv(root, new NodeExecutionEnv({ cwd: root }), undefined);
       return folderSandbox(root, env, async () => {});
@@ -127,11 +130,13 @@ export function gondolinSandbox(dir: string): SandboxPlug {
       const { VM, RealFSProvider, ReadonlyProvider, createHttpHooks } = await import("@earendil-works/gondolin");
       const { httpHooks } = createHttpHooks(networkPolicy(spec.network));
       const size = SANDBOX_SIZES[spec.size];
+      const imagePath = spec.image ? await buildImage(join(dir, "..", "images"), spec.image) : undefined;
       let vm: InstanceType<typeof VM> | undefined;
       let starting: Promise<InstanceType<typeof VM>> | undefined;
       const start = () =>
         (starting ??= VM.create({
           httpHooks,
+          ...(imagePath ? { sandbox: { imagePath } } : {}),
           cpus: size.cpus,
           memory: `${size.memoryGb}G`,
           vfs: {
@@ -194,6 +199,51 @@ export function localPlugs(options: { dir?: string; sandbox?: "gondolin" | "bare
     codemode: new CodemodeSandbox(),
     sql: sqliteDatabase(join(dir, "index.sqlite")),
   };
+}
+
+/** Reads a Dockerfile into a sandbox image. Its folder is the build context. */
+export async function dockerfile(path: string | URL): Promise<Image> {
+  const file = typeof path === "string" ? resolve(path) : fileURLToPath(path);
+  return { dockerfile: await readFile(file, "utf8"), context: dirname(file) };
+}
+
+const building = new Map<string, Promise<string>>();
+
+/**
+ * Builds an image into Gondolin guest assets once per Dockerfile, under `dir/<hash>`: `docker build`, then Gondolin's
+ * builder turns the image into a VM root filesystem. Needs Docker, and on macOS e2fsprogs (`brew install e2fsprogs`).
+ */
+function buildImage(dir: string, image: Image): Promise<string> {
+  const hash = createHash("sha256").update(image.dockerfile).update("\0").update(image.context ?? "").digest("hex").slice(0, 16);
+  const out = join(dir, hash);
+  let pending = building.get(hash);
+  if (!pending) {
+    pending = (async () => {
+      if (existsSync(join(out, "manifest.json"))) return out;
+      if (!onPath("docker")) throw new Error("The agent's image needs Docker to build, and docker isn't on PATH");
+      const keg = ["/opt/homebrew/opt/e2fsprogs/sbin", "/usr/local/opt/e2fsprogs/sbin"].find((p) => existsSync(p));
+      if (keg && !onPath("mke2fs")) process.env.PATH = `${keg}${delimiter}${process.env.PATH ?? ""}`;
+      const tag = `preprocess-image:${hash}`;
+      await new Promise<void>((done, fail) => {
+        const child = spawn("docker", ["build", "-q", "-t", tag, "-f", "-", image.context ?? "."], { stdio: ["pipe", "ignore", "pipe"] });
+        let stderr = "";
+        child.stderr.on("data", (d) => (stderr += d));
+        child.on("error", fail);
+        child.on("close", (code) => (code === 0 ? done() : fail(new Error(`docker build failed:\n${stderr.trim().split("\n").slice(-15).join("\n")}`))));
+        child.stdin.end(image.dockerfile);
+      });
+      const { buildAssets, getDefaultBuildConfig } = await import("@earendil-works/gondolin");
+      const config = getDefaultBuildConfig();
+      if (config.alpine) delete (config.alpine as { rootfsPackages?: string[] }).rootfsPackages;
+      config.oci = { image: tag, pullPolicy: "never" };
+      await rm(out, { recursive: true, force: true });
+      await buildAssets(config, { outputDir: `${out}.tmp`, verbose: false });
+      await rename(`${out}.tmp`, out);
+      return out;
+    })().finally(() => building.delete(hash));
+    building.set(hash, pending);
+  }
+  return pending;
 }
 
 /** Reads an Agent Skill folder (with a SKILL.md) into a skill for `defineAgent`. Text files only. */

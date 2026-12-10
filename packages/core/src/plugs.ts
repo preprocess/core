@@ -3,7 +3,7 @@ import type { Storage } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import type { Dialect } from "kysely";
-import type { Network, SandboxSize } from "./agent.ts";
+import type { Image, Network, SandboxSize } from "./agent.ts";
 
 /** The person acting, as identified by the host. The core does no sign-in. */
 export interface Person {
@@ -42,6 +42,8 @@ export interface SandboxSpec {
   readonly network: Network;
   /** The case's files, placed read-only under `input/`. */
   readonly input: readonly CaseFile[];
+  /** The agent's image. Without it, the plug's default. */
+  readonly image?: Image;
 }
 
 /**
