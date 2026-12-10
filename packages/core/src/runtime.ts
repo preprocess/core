@@ -24,13 +24,14 @@ import { EventEntry, type CaseEvent, type Json, type RecordedEvent, type WaitRea
 import { ALWAYS_CONTINUE, type CaseFile, type Person, type Plugs, type Recipient, type Sandbox } from "./plugs.ts";
 import { declarations, fieldsOf, jsonSchema, nodeAt, patternOf, schema, type Node } from "./schema.ts";
 import { getAt, label, Validator, type Pass, type Status } from "./validation.ts";
-import { openIndex, queryCases, upsertCase, type CaseQuery, type CaseRow, type IndexTables, type WaitingOn } from "./index-db.ts";
+import { openIndex, queryCases, queryMemories, upsertCase, type CaseQuery, type CaseRow, type IndexTables, type Memory, type WaitingOn } from "./index-db.ts";
 import type { Kysely } from "kysely";
 import { fingerprint } from "./version.ts";
 
 const ctx: Context = BACKGROUND_CONTEXT;
 const ApprovalSignal = defineSignal({ name: "preprocess.approval", version: 1, schema: obj({ approve: bool(), by: str() }) });
 const ANSWERS_FILE = "answers.json";
+const MEMORIES_FILE = "case/memories.md";
 const DEFAULT_TURN_LIMIT = 50;
 const PROVIDER_RETRY_BASE_MS = 30_000;
 const PROVIDER_RETRY_MAX_MS = 10 * 60_000;
@@ -54,8 +55,6 @@ export interface CoreOptions {
 
 export interface StartCaseRequest {
   readonly agent: string;
-  /** Where the case runs, such as "production" or "staging". Default "development". */
-  readonly environment?: string;
   readonly metadata?: Record<string, unknown>;
   readonly files?: readonly CaseFile[];
   readonly by: Person;
@@ -66,7 +65,6 @@ export type CaseStatus = "running" | "waiting" | "finished" | "failed";
 export interface CaseView {
   readonly id: string;
   readonly agent: string;
-  readonly environment: string;
   readonly status: CaseStatus;
   readonly waiting?: { readonly reason: WaitReason; readonly detail?: string };
   readonly failure?: { readonly reason: string; readonly detail?: string };
@@ -118,6 +116,7 @@ export class Core {
     for (const definition of options.agents) {
       const agent = normalize(definition);
       if (this.agents.has(agent.name)) throw new Error(`Two agents are named "${agent.name}"`);
+      if (agent.memories && !this.plugs.sql) throw new Error(`Agent "${agent.name}" has memories, which need the sql plug`);
       this.agents.set(agent.name, agent);
     }
   }
@@ -138,12 +137,12 @@ export class Core {
       if (!/^[^/\\]+$/.test(f.name) || f.name === "." || f.name === "..") throw new Error(`File name "${f.name}" must be a plain name`);
     }
 
-    const environment = request.environment ?? "development";
-    if (!/^[a-z0-9][a-z0-9-]*$/.test(environment)) throw new Error(`Environment "${environment}" must be lowercase letters, digits and dashes`);
     const id = newCaseId();
     const prepared = agent.prepare ? await this.runPrepare(id, agent, metadata) : {};
     for (const f of request.files ?? []) await this.plugs.files.put(id, `input/${f.name}`, f.data);
     for (const [name, data] of Object.entries(prepared)) await this.plugs.files.put(id, `case/data/${name}`, data);
+    const memories = agent.memories ? await this.listMemories({ agent: agent.name, status: "approved" }) : [];
+    if (memories.length > 0) await this.plugs.files.put(id, MEMORIES_FILE, new TextEncoder().encode(memories.map((m) => `- ${m.text}\n`).join("")));
     const allowed = await (this.plugs.mayContinue ?? ALWAYS_CONTINUE).check(id, agent.name);
     const storage = await this.plugs.storage.open(id);
     const sandbox = allowed.ok ? await this.openSandbox(id, agent, request.files ?? []) : undefined;
@@ -154,9 +153,9 @@ export class Core {
       agent: agent.name,
       version: fingerprint(agent),
       metadata: metadata as Record<string, Json>,
-      environment,
       files: (request.files ?? []).map((f) => f.name),
       prepared: Object.keys(prepared),
+      memories: memories.map((m) => m.id),
       by: request.by.name ? { id: request.by.id, name: request.by.name } : { id: request.by.id },
     };
     const live = await this.openCase(id, agent, root, metadata, storage, sandbox, started);
@@ -335,6 +334,45 @@ export class Core {
     return people.isMember(approver.name, person, agent);
   }
 
+  /** Lists an agent's memories, oldest first. */
+  async listMemories(query: { readonly agent: string; readonly status?: Memory["status"] }): Promise<Memory[]> {
+    const db = await this.index();
+    if (!db) throw new Error("Memories need the sql plug");
+    return queryMemories(db, query.agent, query.status);
+  }
+
+  /** Approves or refuses a proposed memory. The person must be one the agent's memory approval names. */
+  async decideMemory(id: string, decision: { by: Person; approve: boolean }): Promise<void> {
+    const { db, memory, agent } = await this.memory(id);
+    if (memory.status !== "proposed") throw new Error(`Memory ${id} is ${memory.status}`);
+    if (!agent?.memories) throw new Error(`Agent "${memory.agent}" isn't loaded with memories`);
+    const approval = agent.memories.approval;
+    if (approval !== "automatic" && !(await this.mayApprove(decision.by, memory.agent, approval))) {
+      throw new Error(`${decision.by.id} can't decide ${memory.agent}'s memories; that needs ${describeApprover(approval)}`);
+    }
+    await db
+      .updateTable("memories")
+      .set({ status: decision.approve ? "approved" : "refused", decided_by: decision.by.id, decided_at: Date.now() })
+      .where("id", "=", id)
+      .execute();
+  }
+
+  /** Removes an approved memory, so later cases don't read it. Managers only. */
+  async removeMemory(id: string, request: { by: Person }): Promise<void> {
+    const { db, memory } = await this.memory(id);
+    if (memory.status !== "approved") throw new Error(`Memory ${id} is ${memory.status}`);
+    if (this.plugs.people && !(await this.plugs.people.isManager(request.by, memory.agent))) throw new Error(`${request.by.id} isn't a manager of ${memory.agent}`);
+    await db.updateTable("memories").set({ status: "removed", decided_by: request.by.id, decided_at: Date.now() }).where("id", "=", id).execute();
+  }
+
+  private async memory(id: string) {
+    const db = await this.index();
+    if (!db) throw new Error("Memories need the sql plug");
+    const row = await db.selectFrom("memories").select(["agent", "status"]).where("id", "=", id).executeTakeFirst();
+    if (!row) throw new Error(`No memory ${id}`);
+    return { db, memory: row, agent: this.agents.get(row.agent) };
+  }
+
   /** Follows a case's events as they are written. Returns a function that stops following. */
   events(id: string, listener: (event: CaseEvent) => void): () => void {
     let set = this.listeners.get(id);
@@ -435,7 +473,7 @@ export class Core {
   private async prepareFolder(sandbox: Sandbox, root: Node, metadata: Record<string, unknown>, fresh: boolean, agent?: Agent, caseId?: string): Promise<void> {
     if (caseId) {
       for (const path of await this.plugs.files.list(caseId)) {
-        if (!path.startsWith("case/data/")) continue;
+        if (!path.startsWith("case/data/") && path !== MEMORIES_FILE) continue;
         const data = await this.plugs.files.get(caseId, path);
         if (data) await sandbox.writeProtected(path, data);
       }
@@ -493,7 +531,7 @@ export class Core {
       agent: {
         model: { provider: provider!, modelId: rest.join("/") },
         cwd: sandbox?.root,
-        instructions: instructions(agent, root, (started as Extract<RecordedEvent, { type: "case.started" }> | undefined)?.prepared ?? []),
+        instructions: instructions(agent, root, (started as Extract<RecordedEvent, { type: "case.started" }> | undefined) ?? { prepared: [], memories: [] }, agent.memories !== undefined),
         maxTurns: agent.turnLimit?.turns ?? DEFAULT_TURN_LIMIT,
         ...(agent.compaction ? { compaction: agent.compaction } : {}),
       },
@@ -572,7 +610,6 @@ export class Core {
     await upsertCase(db, {
       id: view.id,
       agent: view.agent,
-      environment: view.environment,
       status: view.status,
       ...(view.waiting ? { waiting: view.waiting } : {}),
       waitingOn,
@@ -791,6 +828,30 @@ export class Core {
         },
       }),
     );
+    if (agent.memories) {
+      tools.push(
+        defineTool({
+          name: "remember",
+          description:
+            "Propose a memory: something you learned on this case that later cases of this agent should know, such as a rule or a correction a person gave. Later cases read approved memories. Keep it to one short, general statement. Never put case-specific data or personal details in it.",
+          parameters: { type: "object", properties: { text: { type: "string" }, why: { type: "string" } }, required: ["text", "why"], additionalProperties: false } as never,
+          execute: async (args: unknown, api) => {
+            const { text, why } = args as { text: string; why: string };
+            if (!text.trim()) throw new Error("text is empty");
+            const db = (await this.index())!;
+            const id = `${live.id}/${api.taskId}`;
+            const auto = agent.memories!.approval === "automatic";
+            await db
+              .insertInto("memories")
+              .values({ id, agent: agent.name, text: text.trim(), why: why.trim(), status: auto ? "approved" : "proposed", case_id: live.id, proposed_at: Date.now(), decided_by: auto ? "automatic" : null, decided_at: auto ? Date.now() : null })
+              .onConflict((c) => c.column("id").doNothing())
+              .execute();
+            await this.record(live, { type: "memory.proposed", id, text: text.trim() }, commitOf(api));
+            return { output: [{ type: "text" as const, text: auto ? "Remembered. Later cases will read it." : "Proposed. Later cases will read it once it's approved; carry on with this case." }] };
+          },
+        }),
+      );
+    }
     tools.push(
       defineTool({
         name: "validate",
@@ -1034,7 +1095,8 @@ function readTracker(value: unknown, path: string, reads: Map<string, true>): an
   });
 }
 
-function instructions(agent: Agent, root: Node, prepared: readonly string[]): string {
+function instructions(agent: Agent, root: Node, started: { prepared: readonly string[]; memories: readonly string[] }, propose: boolean): string {
+  const prepared = started.prepared;
   const hasLookups = fieldsOf(root).some((f) => f.node.lookup);
   return [
     "You work on one case. Your working folder is the case folder:",
@@ -1043,12 +1105,14 @@ function instructions(agent: Agent, root: Node, prepared: readonly string[]): st
     `- ${ANSWERS_FILE} is where you write the answers, as JSON matching case/answers.d.ts.`,
     "- output/ is for files you make. A file field holds a path such as output/report.pdf.",
     ...(prepared.length > 0 ? [`- case/data/ holds data loaded for this case: ${prepared.join(", ")}.`] : []),
+    ...(started.memories.length > 0 ? [`- ${MEMORIES_FILE} holds what was learned on earlier cases. Read it before you start.`] : []),
     ...(hasLookups ? ["- results/ holds the results of the lookup tool."] : []),
     ...((agent.skills ?? []).length > 0
       ? ["- skills/ holds skills: instructions and files for particular kinds of work. Read a skill's SKILL.md when the task calls for it:", ...(agent.skills ?? []).map((k) => `  - skills/${k.name}/SKILL.md: ${skillDescription(k)}`)]
       : []),
     "input/, case/, results/ and skills/ are read-only.",
     "If you're stuck, call a person or group with the call tool rather than guessing.",
+    ...(propose ? ["When you learn something on this case that later cases of this agent should know, propose it with the remember tool."] : []),
     `Fill in fields as you're sure of them. Every write to ${ANSWERS_FILE} is checked and you're told about new problems; fix a field's problems before building on it. When everything is filled in and there are no problems, say you're done in one short message.`,
     "",
     agent.instructions,
@@ -1128,7 +1192,7 @@ function buildView(id: string, entries: EntryRecord[]): CaseView {
     status = "waiting";
     waiting = { reason: "approval", detail: approvals.map((a) => `${a.tool} needs ${describeApprover(a.approver)}`).join("; ") };
   }
-  return { id, agent: started.agent, environment: started.environment ?? "development", status, ...(waiting ? { waiting } : {}), ...(failure ? { failure } : {}), answers, answersVersion, problems, outputs, approvals, events };
+  return { id, agent: started.agent, status, ...(waiting ? { waiting } : {}), ...(failure ? { failure } : {}), answers, answersVersion, problems, outputs, approvals, events };
 }
 
 function describeRecipient(r: Recipient): string {

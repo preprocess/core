@@ -8,7 +8,6 @@ export interface IndexTables {
   cases: {
     id: string;
     agent: string;
-    environment: string;
     status: string;
     waiting_reason: string | null;
     waiting_detail: string | null;
@@ -23,16 +22,24 @@ export interface IndexTables {
     search: string;
   };
   case_metadata: { case_id: string; key: string; value: string };
+  memories: {
+    id: string;
+    agent: string;
+    text: string;
+    why: string;
+    /** proposed, approved, refused or removed. */
+    status: string;
+    case_id: string;
+    proposed_at: number;
+    /** Who approved, refused or removed it: a person's id, or "automatic". */
+    decided_by: string | null;
+    decided_at: number | null;
+  };
 }
 
 export type WaitingOn = Approver | Recipient;
 
 const migrations: Record<string, Migration> = {
-  "002_environment": {
-    async up(db: Kysely<any>) {
-      await db.schema.alterTable("cases").addColumn("environment", "text", (c) => c.notNull().defaultTo("development")).execute();
-    },
-  },
   "001_cases": {
     async up(db: Kysely<any>) {
       await db.schema
@@ -62,6 +69,23 @@ const migrations: Record<string, Migration> = {
       await db.schema.createIndex("case_metadata_kv").on("case_metadata").columns(["key", "value"]).execute();
     },
   },
+  "002_memories": {
+    async up(db: Kysely<any>) {
+      await db.schema
+        .createTable("memories")
+        .addColumn("id", "text", (c) => c.primaryKey())
+        .addColumn("agent", "text", (c) => c.notNull())
+        .addColumn("text", "text", (c) => c.notNull())
+        .addColumn("why", "text", (c) => c.notNull())
+        .addColumn("status", "text", (c) => c.notNull())
+        .addColumn("case_id", "text", (c) => c.notNull())
+        .addColumn("proposed_at", "bigint", (c) => c.notNull())
+        .addColumn("decided_by", "text")
+        .addColumn("decided_at", "bigint")
+        .execute();
+      await db.schema.createIndex("memories_agent_status").on("memories").columns(["agent", "status"]).execute();
+    },
+  },
 };
 
 /** Opens the index on a dialect and brings its tables up to date. */
@@ -81,7 +105,6 @@ export async function openIndex(dialect: Dialect): Promise<Kysely<IndexTables>> 
 export interface CaseRow {
   readonly id: string;
   readonly agent: string;
-  readonly environment: string;
   readonly status: string;
   readonly waiting?: { readonly reason: string; readonly detail?: string };
   readonly waitingOn: readonly WaitingOn[];
@@ -97,7 +120,6 @@ export async function upsertCase(db: Kysely<IndexTables>, row: CaseRow): Promise
   const values = {
     id: row.id,
     agent: row.agent,
-    environment: row.environment,
     status: row.status,
     waiting_reason: row.waiting?.reason ?? null,
     waiting_detail: row.waiting?.detail ?? null,
@@ -123,7 +145,6 @@ export async function upsertCase(db: Kysely<IndexTables>, row: CaseRow): Promise
 
 export interface CaseQuery {
   readonly agent?: string;
-  readonly environment?: string;
   readonly status?: string;
   readonly waitingReason?: string;
   readonly startedBy?: string;
@@ -139,7 +160,6 @@ export interface CaseQuery {
 export async function queryCases(db: Kysely<IndexTables>, q: CaseQuery): Promise<CaseRow[]> {
   let query = db.selectFrom("cases").selectAll("cases");
   if (q.agent) query = query.where("cases.agent", "=", q.agent);
-  if (q.environment) query = query.where("cases.environment", "=", q.environment);
   if (q.status) query = query.where("cases.status", "=", q.status);
   if (q.waitingReason) query = query.where("cases.waiting_reason", "=", q.waitingReason);
   if (q.startedBy) query = query.where("cases.started_by", "=", q.startedBy);
@@ -156,7 +176,6 @@ export async function queryCases(db: Kysely<IndexTables>, q: CaseQuery): Promise
   return rows.map((r) => ({
     id: r.id,
     agent: r.agent,
-    environment: r.environment,
     status: r.status,
     ...(r.waiting_reason ? { waiting: { reason: r.waiting_reason, ...(r.waiting_detail ? { detail: r.waiting_detail } : {}) } } : {}),
     waitingOn: JSON.parse(r.waiting_on),
@@ -166,5 +185,34 @@ export async function queryCases(db: Kysely<IndexTables>, q: CaseQuery): Promise
     metadata: Object.fromEntries(meta.filter((m) => m.case_id === r.id).map((m) => [m.key, JSON.parse(m.value)])),
     answers: JSON.parse(r.answers),
     answersVersion: Number(r.answers_version),
+  }));
+}
+
+export interface Memory {
+  readonly id: string;
+  readonly agent: string;
+  readonly text: string;
+  readonly why: string;
+  readonly status: "proposed" | "approved" | "refused" | "removed";
+  readonly caseId: string;
+  readonly proposedAt: number;
+  readonly decidedBy?: string;
+  readonly decidedAt?: number;
+}
+
+export async function queryMemories(db: Kysely<IndexTables>, agent: string, status?: Memory["status"]): Promise<Memory[]> {
+  let q = db.selectFrom("memories").selectAll().where("agent", "=", agent);
+  if (status) q = q.where("status", "=", status);
+  const rows = await q.orderBy("proposed_at", "asc").execute();
+  return rows.map((r) => ({
+    id: r.id,
+    agent: r.agent,
+    text: r.text,
+    why: r.why,
+    status: r.status as Memory["status"],
+    caseId: r.case_id,
+    proposedAt: Number(r.proposed_at),
+    ...(r.decided_by ? { decidedBy: r.decided_by } : {}),
+    ...(r.decided_at ? { decidedAt: Number(r.decided_at) } : {}),
   }));
 }

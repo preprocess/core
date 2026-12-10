@@ -83,6 +83,11 @@ export interface AgentDefinition<A extends AnswersOf<M> = AnswersOf<any>, M exte
   readonly sandbox?: { readonly size?: SandboxSize; readonly network?: Network };
   readonly secrets?: readonly string[];
   readonly compaction?: CompactionSettings;
+  /**
+   * Memories: what the agent learns on one case and proposes keeping for later ones, through its `remember` tool. A
+   * proposal waits for `approval` unless it is "automatic". Approved memories are in every case's `case/memories.md`.
+   */
+  readonly memories?: { readonly approval: "automatic" | Approver };
   /** Agent Skills (folders with a SKILL.md), placed read-only under skills/ in the sandbox. */
   readonly skills?: readonly Skill[];
   /** The agent's own pi-durable extensions. */
@@ -103,7 +108,7 @@ export function defineAgent<A extends AnswersOf<M> = typeof DEFAULT_ANSWERS, M e
   return definition;
 }
 
-export const RESERVED_TOOLS = new Set(["read", "write", "edit", "bash", "validate", "lookup", "call", "codemode"]);
+export const RESERVED_TOOLS = new Set(["read", "write", "edit", "bash", "validate", "lookup", "call", "codemode", "remember"]);
 
 /** The agent with defaults filled in. */
 export function normalize(definition: AgentDefinition<any, any>): Agent {

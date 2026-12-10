@@ -6,7 +6,7 @@ type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 /** Events the core writes into a case's record, next to pi-durable's own transcript entries. */
 export type RecordedEvent =
-  | { type: "case.started"; agent: string; version: string; environment: string; metadata: Record<string, Json>; files: string[]; prepared: string[]; by: { id: string; name?: string } }
+  | { type: "case.started"; agent: string; version: string; metadata: Record<string, Json>; files: string[]; prepared: string[]; memories: string[]; by: { id: string; name?: string } }
   | { type: "answers.validated"; version: number; answers: Record<string, Json>; statuses: Record<string, Status>; found: Record<string, Json> }
   | { type: "lookup"; field: string; input: Record<string, Json>; file: string; count: number; ref: string }
   | { type: "tool.produced"; tool: string; value: Json }
@@ -15,6 +15,7 @@ export type RecordedEvent =
   | { type: "signoff.requested"; version: number; approver: Approver & Json }
   | { type: "signoff"; version: number; by: { id: string; name?: string } }
   | { type: "person.called"; to: Json; message: string }
+  | { type: "memory.proposed"; id: string; text: string }
   | { type: "person.message"; by: { id: string; name?: string }; text: string }
   | { type: "case.continued"; by: { id: string; name?: string } }
   | { type: "run.stopped"; by: { id: string; name?: string } }

@@ -10,16 +10,20 @@ import { localPlugs } from "@preprocess/core/node";
 
 const HELP = `preprocess: run agents on your machine
 
-  preprocess dev <agent.ts> [--file <path>]... [--meta key=value]... [--as <person>] [--env <environment>]
+  preprocess dev <agent.ts> [--file <path>]... [--meta key=value]... [--as <person>]
       Start a case and follow it to the end.
   preprocess resume <agent.ts> <case-id> [--as <person>]
       Pick up a case: one whose process stopped, or one waiting for an approval, a sign-off, a continue or a message.
-  preprocess list [--agent <name>] [--env <environment>] [--status <status>] [--waiting-on <person>] [--text <words>] [--meta key=value]...
+  preprocess list [--agent <name>] [--status <status>] [--waiting-on <person>] [--text <words>] [--meta key=value]...
       List cases, newest activity first.
   preprocess reindex
       Rebuild the case list from every case's record.
   preprocess show <case-id> [--full]
       Print a case's record. --full prints everything the agent saw: prompts, messages, tool calls and full results.
+  preprocess memories <agent.ts> [--status proposed|approved|refused|removed]
+      List the agent's memories.
+  preprocess memory approve|refuse|remove <agent.ts> <memory-id> [--as <person>]
+      Decide a proposed memory, or remove an approved one.
 
 Options:
   --sandbox gondolin|bare   gondolin (default) runs tools in a micro-VM; bare runs them on this machine, unisolated
@@ -39,7 +43,6 @@ const { values, positionals } = parseArgs({
     agent: { type: "string" },
     status: { type: "string" },
     "waiting-on": { type: "string" },
-    env: { type: "string" },
     text: { type: "string" },
   },
 });
@@ -86,7 +89,7 @@ function short(value: unknown, max = 120): string {
 function print(event: CaseEvent): void {
   switch (event.type) {
     case "case.started":
-      return console.log(`▸ case ${caseId} started (${event.agent}, ${event.environment}, sandbox: ${sandbox}, by ${event.by.id})${event.prepared.length ? `\n    prepared case/data/: ${event.prepared.join(", ")}` : ""}`);
+      return console.log(`▸ case ${caseId} started (${event.agent}, sandbox: ${sandbox}, by ${event.by.id})${event.prepared.length ? `\n    prepared case/data/: ${event.prepared.join(", ")}` : ""}${event.memories.length ? `\n    memories: ${event.memories.length}` : ""}`);
     case "case.resumed":
       return console.log(`▸ case resumed`);
     case "turn": {
@@ -124,6 +127,8 @@ function print(event: CaseEvent): void {
       return console.log(`    signed off by ${event.by.id} (version ${event.version})`);
     case "person.called":
       return console.log(`▸ calls ${short(event.to, 60)}: ${short(event.message, 200)}`);
+    case "memory.proposed":
+      return console.log(`▸ remembers: ${short(event.text, 200)} (${event.id})`);
     case "person.message":
       return console.log(`▸ ${event.by.id}: ${short(event.text, 200)}`);
     case "case.continued":
@@ -268,7 +273,7 @@ if (command === "dev") {
     metadata[pair.slice(0, at)] = value;
   }
   const files = await Promise.all((values.file ?? []).map(async (p) => ({ name: basename(p), data: new Uint8Array(await readFile(p)) })));
-  const { id } = await core.startCase({ agent: agent.name, metadata, files, by: person, ...(values.env ? { environment: values.env } : {}) });
+  const { id } = await core.startCase({ agent: agent.name, metadata, files, by: person });
   caseId = id;
   const before = (await core.getCase(id)).events;
   for (const e of before) print(e);
@@ -306,7 +311,6 @@ if (command === "dev") {
   }
   const rows = await core.listCases({
     ...(values.agent ? { agent: values.agent } : {}),
-    ...(values.env ? { environment: values.env } : {}),
     ...(values.status ? { status: values.status } : {}),
     ...(values["waiting-on"] ? { waitingOn: { id: values["waiting-on"] } } : {}),
     ...(values.text ? { text: values.text } : {}),
@@ -317,6 +321,24 @@ if (command === "dev") {
     const when = new Date(r.updatedAt).toISOString().slice(0, 16).replace("T", " ");
     console.log(`${r.id}  ${r.agent.padEnd(16)} ${(r.status + (r.waiting ? ` (${r.waiting.reason})` : "")).padEnd(22)} ${when}  by ${r.startedBy}  ${short(r.metadata, 60)}`);
   }
+} else if (command === "memories") {
+  const agent = await loadAgent(args[0]);
+  const core = createCore({ agents: [agent], plugs });
+  const status = values.status as "proposed" | "approved" | "refused" | "removed" | undefined;
+  const rows = await core.listMemories({ agent: agent.name, ...(status ? { status } : {}) });
+  if (rows.length === 0) console.log("No memories.");
+  for (const m of rows) {
+    console.log(`${m.id}  ${m.status.padEnd(8)} ${m.text}\n    why: ${short(m.why, 160)}${m.decidedBy ? `\n    ${m.status} by ${m.decidedBy}` : ""}`);
+  }
+} else if (command === "memory") {
+  const [action, path, id] = args;
+  if (!["approve", "refuse", "remove"].includes(action ?? "")) fail("preprocess memory approve|refuse|remove <agent.ts> <memory-id>");
+  const agent = await loadAgent(path);
+  const core = createCore({ agents: [agent], plugs: await withConfig(path) });
+  const memoryId = id ?? fail("Name the memory");
+  if (action === "remove") await core.removeMemory(memoryId, { by: person });
+  else await core.decideMemory(memoryId, { by: person, approve: action === "approve" });
+  console.log(`${action === "approve" ? "Approved" : action === "refuse" ? "Refused" : "Removed"} ${memoryId}.`);
 } else if (command === "reindex") {
   const { indexed, skipped } = await createCore({ agents: [], plugs }).reindex();
   console.log(`Indexed ${indexed} cases.`);
