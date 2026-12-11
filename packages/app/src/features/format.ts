@@ -28,6 +28,16 @@ const REASONS: Record<string, string> = {
   not_allowed: "Not allowed",
 };
 
+export function reasonLabel(reason: string | undefined): string {
+  return reason ? (REASONS[reason] ?? reason) : "Update";
+}
+
+/** A case's name in lists: its agent and its metadata values. */
+export function caseTitle(c: { agent: string; metadata?: Record<string, unknown> }): string {
+  const values = Object.values(c.metadata ?? {}).filter((v) => v !== null && v !== "").map((v) => (typeof v === "object" ? JSON.stringify(v) : String(v)));
+  return values.length ? `${c.agent} · ${values.join(" · ")}` : c.agent;
+}
+
 export function statusLabel(c: Pick<CaseView | CaseRow, "status" | "waiting">): string {
   if (c.status === "waiting" && c.waiting) return `Waiting · ${REASONS[c.waiting.reason] ?? c.waiting.reason}`;
   return { running: "Running", finished: "Finished", failed: "Failed", replaced: "Replaced", waiting: "Waiting" }[c.status] ?? c.status;

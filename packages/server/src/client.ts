@@ -1,4 +1,4 @@
-import type { AgentSummary, CaseEvent, CaseRow, CaseView, TeamMessage } from "@preprocess/core";
+import type { AgentSummary, CaseEvent, CaseRow, CaseView, Memory, TeamMessage } from "@preprocess/core";
 import { viewOf } from "@preprocess/core/view";
 import type { CaseStreamMessage } from "./index.ts";
 import type { PresenceMessage } from "./presence.ts";
@@ -47,6 +47,11 @@ export function createClient(options: ClientOptions = {}) {
 
   return {
     listAgents: () => call<AgentSummary[]>("GET", "/api/agents"),
+    listMemories: (agent: string, status?: string) => call<Memory[]>("GET", `/api/agents/${enc(agent)}/memories${status ? `?status=${status}` : ""}`),
+    decideMemory: (id: string, approve: boolean) => call("POST", "/api/memories/decide", { id, approve }),
+    removeMemory: (id: string) => call("POST", "/api/memories/remove", { id }),
+    /** The URL of a case's file (input/… or output/…), for links and downloads. */
+    fileUrl: (id: string, path: string) => url(`/api/cases/${enc(id)}/files/${path.split("/").map(enc).join("/")}`),
     listCases: (query: Record<string, string> = {}) => call<CaseRow[]>("GET", `/api/cases?${new URLSearchParams(query)}`),
     getCase: (id: string) => call<CaseView>("GET", `/api/cases/${enc(id)}`),
     startCase: (body: { agent: string; metadata?: Record<string, unknown>; files?: { name: string; base64: string }[] }) => call<{ id: string }>("POST", "/api/cases", body),

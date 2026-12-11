@@ -61,6 +61,35 @@ export function createServer(options: ServerOptions): Hono {
     return c.json(core.describeAgents());
   });
 
+  app.get("/api/agents/:name/memories", async (c) => {
+    await person(c);
+    const status = c.req.query("status");
+    return c.json(await core.listMemories({ agent: c.req.param("name"), ...(status ? { status: status as "proposed" } : {}) }));
+  });
+  app.post("/api/memories/decide", async (c) => {
+    const by = await person(c);
+    const b = await c.req.json<{ id: string; approve: boolean }>();
+    await core.decideMemory(b.id, { by, approve: Boolean(b.approve) });
+    return c.json({ ok: true });
+  });
+  app.post("/api/memories/remove", async (c) => {
+    const by = await person(c);
+    const b = await c.req.json<{ id: string }>();
+    await core.removeMemory(b.id, { by });
+    return c.json({ ok: true });
+  });
+
+  // A case's input file, or a file it made under output/.
+  app.get("/api/cases/:id/files/*", async (c) => {
+    await person(c);
+    const id = c.req.param("id");
+    const path = decodeURIComponent(new URL(c.req.url).pathname.split(`/api/cases/${id}/files/`)[1] ?? "");
+    const data = await core.caseFile(id, path);
+    if (!data) throw new HttpError(404, `No file ${path}`);
+    const name = path.split("/").pop() ?? "file";
+    return c.body(new Uint8Array(data), 200, { "content-type": "application/octet-stream", "content-disposition": `inline; filename="${name.replace(/"/g, "")}"` });
+  });
+
   app.get("/api/cases", async (c) => {
     const me = await person(c);
     const q = c.req.query();

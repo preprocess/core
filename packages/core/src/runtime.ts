@@ -122,6 +122,13 @@ export class Core {
     }
   }
 
+  /** A file of a case's current attempt: one of its input files, or one it made under `output/`. */
+  async caseFile(id: string, path: string): Promise<Uint8Array | undefined> {
+    id = await this.current(id);
+    if (!/^(input|output)\/[^\0]+$/.test(path) || path.split("/").some((p) => p === ".." || p === "." || p === "")) throw new Error(`Bad file path "${path}"`);
+    return this.plugs.files.get(id, path);
+  }
+
   /** The loaded agents, with the metadata a case of each one takes. */
   describeAgents(): AgentSummary[] {
     return [...this.agents.values()].map((a) => ({
