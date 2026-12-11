@@ -78,9 +78,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             <motion.div key="full" className="absolute inset-y-0 left-0" style={{ width: SIDEBAR_WIDTH }} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -8, transition: spring.fast.exit }} transition={spring.moderate}>
         <Sidebar collapsible="none" variant="sidebar" bordered={false} className="!bg-transparent" style={{ width: SIDEBAR_WIDTH }}>
           <SidebarHeader>
-            <div className="flex h-10 items-center gap-2 pl-1 pr-0.5">
+            <div className="flex h-11 items-center gap-2.5 pl-1 pr-0.5">
               <OrgTile />
-              <span className="min-w-0 flex-1 truncate text-[length:var(--fs-body,13px)] font-semibold text-foreground">{ORG.name}</span>
+              <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-foreground">{ORG.name}</span>
               <Tooltip content="Collapse sidebar" shortcut="[" side="bottom">
                 <Button variant="ghost" size="icon-compact" aria-label="Collapse sidebar" onClick={toggle}>
                   <PanelLeft />
@@ -126,10 +126,10 @@ export function AppShell({ children }: { children: ReactNode }) {
 /** The organization: its logo in a tile. The logo and name are the org's own; until orgs exist, Preprocess's. */
 const ORG = { name: "Preprocess" };
 
-export function OrgTile({ size = 24 }: { size?: number }) {
+export function OrgTile({ size = 30 }: { size?: number }) {
   return (
-    <span className="flex shrink-0 items-center justify-center rounded-md border border-border bg-background" style={{ width: size, height: size }}>
-      <Mark className="h-[52%] w-auto" />
+    <span className="flex shrink-0 items-center justify-center rounded-lg bg-background" style={{ width: size, height: size }}>
+      <Mark className="h-[50%] w-auto" />
     </span>
   );
 }
@@ -156,7 +156,7 @@ function IconRail({ nav, current, onExpand, onNew }: { nav: Nav[]; current: (to:
       <Tooltip content="Expand sidebar" shortcut="[" side="right">
         <button type="button" aria-label="Expand sidebar" className={cn(item, "group/logo mb-1 hover:bg-transparent")} onClick={onExpand}>
           <span className="transition-opacity duration-100 group-hover/logo:opacity-0 group-focus-visible/logo:opacity-0">
-            <OrgTile size={28} />
+            <OrgTile size={32} />
           </span>
           <span className="absolute inset-0 flex items-center justify-center rounded-lg opacity-0 transition-opacity duration-100 group-hover/logo:bg-hover group-hover/logo:opacity-100 group-focus-visible/logo:opacity-100">
             <PanelLeft className="size-4 -scale-x-100" />

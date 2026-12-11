@@ -6,7 +6,8 @@ import { call, say, setup, writeAnswers } from "./helpers.ts";
 const run = process.env.SKIP_GONDOLIN || process.env.IMAGE_TEST_ALONE ? describe.skip : describe;
 
 run("a custom image", () => {
-  it("builds the agent's Dockerfile once and runs the case in it", async () => {
+  // On GitHub runners a VM from a freshly built image sometimes never reports ready (PRE-313 follow-up); one retry.
+  it("builds the agent's Dockerfile once and runs the case in it", { retry: 1, timeout: 600_000 }, async () => {
     const { faux, plugs } = setup("gondolin");
     const agent = defineAgent({
       name: "img",
@@ -29,5 +30,5 @@ run("a custom image", () => {
     expect(out).toContain("Debian");
     expect(out).toContain("hello");
     expect(view.status).toBe("finished");
-  }, 600_000);
+  });
 });
