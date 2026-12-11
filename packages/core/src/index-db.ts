@@ -178,6 +178,7 @@ export async function upsertCase(db: Kysely<IndexTables>, row: CaseRow): Promise
 }
 
 export interface CaseQuery {
+  readonly id?: string;
   readonly agent?: string;
   readonly status?: string;
   readonly waitingReason?: string;
@@ -193,6 +194,7 @@ export interface CaseQuery {
 
 export async function queryCases(db: Kysely<IndexTables>, q: CaseQuery): Promise<CaseRow[]> {
   let query = db.selectFrom("cases").selectAll("cases");
+  if (q.id) query = query.where("cases.id", "=", q.id);
   if (q.agent) query = query.where("cases.agent", "=", q.agent);
   if (q.status) query = query.where("cases.status", "=", q.status);
   if (q.waitingReason) query = query.where("cases.waiting_reason", "=", q.waitingReason);

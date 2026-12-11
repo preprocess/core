@@ -94,6 +94,17 @@ export default defineConfig({
 
 The agent works in a case folder: `input/` holds the case's files, `case/answers.d.ts` the answer's schema as a TypeScript interface, `case/status.json` the current problems, `results/` lookup results (all read-only), `answers.json` its answers and `output/` files it makes. When it says it's done, everything is validated again; an unfinished case is nudged once, then waits for a person.
 
+## The server and live sync
+
+`@preprocess/server` is the HTTP API over a core (Hono, so it runs on Node and on Workers): `createServer({ core })`. Cases are listed, started, read and acted on (`messages`, `stop`, `continue`, `signoff`, `approvals`, `edits`, `overrides`, `again`, `team`). Two streams keep a screen current:
+
+- `GET /api/cases/:id/events?after=<attempt>:<entry>` sends every event after the cursor, then live ones, as server-sent events whose id is the next cursor. A reconnect resumes from it, so nothing is missed or repeated. Running the case again switches the stream to the new attempt.
+- `GET /api/cases/changes` sends each case-list row as it's written.
+
+`@preprocess/server/client` follows both and folds a case's events with `viewOf` from `@preprocess/core/view`, the same fold the server uses, so every tab shows the same state. Identity is a development one for now (`?as=<person>`); a host passes its own `identify`.
+
+`pnpm preprocess serve examples/invoice-check/agent.ts` serves the API and a bare live page at http://localhost:4400/?as=chip.
+
 ## Running it in your own system
 
 ```ts

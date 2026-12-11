@@ -27,6 +27,7 @@ import { getAt, label, setAt, Validator, type Pass, type Status } from "./valida
 import { openIndex, queryCases, queryMemories, upsertCase, type CaseQuery, type CaseRow, type IndexTables, dueWakes, type Memory, type TeamMessage, type WaitingOn } from "./index-db.ts";
 import type { Kysely } from "kysely";
 import { fingerprint } from "./version.ts";
+import { attemptNumber, caseOf, describeApprover, viewOf, type CaseStatus, type CaseView } from "./view.ts";
 
 const ctx: Context = BACKGROUND_CONTEXT;
 const ApprovalSignal = defineSignal({ name: "preprocess.approval", version: 1, schema: obj({ approve: bool(), by: str() }) });
@@ -62,30 +63,7 @@ export interface StartCaseRequest {
   readonly rerunOf?: string;
 }
 
-/** `replaced`: an attempt that a fresh attempt of the same case took over from. */
-export type CaseStatus = "running" | "waiting" | "finished" | "failed" | "replaced";
 
-export interface CaseView {
-  readonly id: string;
-  /** The attempt this view shows: `<case id>.<n>`. Running a case again makes a new attempt. */
-  readonly attempt: string;
-  readonly agent: string;
-  readonly status: CaseStatus;
-  /** `until`: when a case waiting on time wakes, in ms. */
-  readonly waiting?: { readonly reason: WaitReason; readonly detail?: string; readonly until?: number };
-  readonly failure?: { readonly reason: string; readonly detail?: string };
-  readonly answers: Record<string, unknown>;
-  readonly answersVersion: number;
-  readonly problems: Record<string, Status>;
-  readonly outputs: readonly string[];
-  /** Tool calls waiting for approval. */
-  readonly approvals: readonly { readonly id: string; readonly tool: string; readonly arguments: unknown; readonly approver: Approver }[];
-  /** Answers a person set, by path. The agent can't change them; it can ask to override one. */
-  readonly edited: Readonly<Record<string, { readonly by: string }>>;
-  /** The agent's requests to override a person's value, not answered yet. */
-  readonly overrides: readonly { readonly id: string; readonly path: string; readonly value: unknown; readonly reason: string }[];
-  readonly events: readonly CaseEvent[];
-}
 
 interface LiveCase {
   readonly id: string;
@@ -816,6 +794,15 @@ export class Core {
       answers: view.answers,
       answersVersion: view.answersVersion,
     });
+    for (const listener of this.indexListeners) listener(view.id);
+  }
+
+  private readonly indexListeners = new Set<(id: string) => void>();
+
+  /** Follows changes to the case index: the ID of each case whose row was written. Returns a function that stops following. */
+  onIndexChange(listener: (id: string) => void): () => void {
+    this.indexListeners.add(listener);
+    return () => this.indexListeners.delete(listener);
   }
 
   private indexDb?: Promise<Kysely<IndexTables> | undefined>;
@@ -1556,49 +1543,6 @@ function toEvent(entry: EntryRecord, nextTurn: () => number): CaseEvent | undefi
   return undefined;
 }
 
-function buildView(id: string, entries: EntryRecord[]): CaseView {
-  let turn = 0;
-  const events = entries.map((e) => toEvent(e, () => ++turn)).filter((e): e is CaseEvent => e !== undefined);
-  const started = events.find((e) => e.type === "case.started") as Extract<CaseEvent, { type: "case.started" }> | undefined;
-  if (!started) throw new Error(`No case ${id}`);
-  let status: CaseStatus = "running";
-  let waiting: CaseView["waiting"];
-  let failure: CaseView["failure"];
-  let answers: Record<string, unknown> = {};
-  let answersVersion = 0;
-  let problems: Record<string, Status> = {};
-  let outputs: string[] = [];
-  const pending = new Map<string, CaseView["approvals"][number]>();
-  const edited: Record<string, { by: string }> = {};
-  const overrides = new Map<string, CaseView["overrides"][number]>();
-  for (const e of events) {
-    if (e.type === "approval.requested") pending.set(e.id, { id: e.id, tool: e.tool, arguments: e.arguments, approver: e.approver });
-    if (e.type === "approval.answered") pending.delete(e.id);
-    if (e.type === "answers.edited") for (const path of Object.keys(e.values)) edited[path] = { by: e.by.id };
-    if (e.type === "override.requested") overrides.set(e.id, { id: e.id, path: e.path, value: e.value, reason: e.reason });
-    if (e.type === "override.answered") {
-      const o = overrides.get(e.id);
-      overrides.delete(e.id);
-      if (o && e.accept) delete edited[o.path];
-    }
-    if (e.type === "case.waiting") (status = "waiting"), (waiting = { reason: e.reason, ...(e.detail ? { detail: e.detail } : {}), ...(e.until ? { until: e.until } : {}) });
-    if (e.type === "case.woken") (status = "running"), (waiting = undefined);
-    if (e.type === "case.resumed" || e.type === "case.continued") (status = "running"), (waiting = undefined);
-    if (e.type === "person.message" && waiting?.reason !== "turn_limit" && status === "waiting") (status = "running"), (waiting = undefined);
-    if (e.type === "signoff.requested") (status = "waiting"), (waiting = { reason: "signoff", detail: `needs ${describeApprover(e.approver)} on answers version ${e.version}` });
-    if (e.type === "attempt.replaced") (status = "replaced"), (waiting = undefined);
-    if (e.type === "case.failed") (status = "failed"), (failure = e.detail ? { reason: e.reason, detail: e.detail } : { reason: e.reason });
-    if (e.type === "case.finished") (status = "finished"), (waiting = undefined), (outputs = e.outputs), (answers = e.answers);
-    if (e.type === "answers.validated") (answers = e.answers), (answersVersion = e.version), (problems = e.statuses);
-  }
-  const approvals = [...pending.values()];
-  if (status === "replaced") approvals.length = 0;
-  if (status === "running" && approvals.length > 0) {
-    status = "waiting";
-    waiting = { reason: "approval", detail: approvals.map((a) => `${a.tool} needs ${describeApprover(a.approver)}`).join("; ") };
-  }
-  return { id: caseOf(id), attempt: id, agent: started.agent, status, ...(waiting ? { waiting } : {}), ...(failure ? { failure } : {}), answers, answersVersion, problems, outputs, approvals, edited, overrides: [...overrides.values()], events };
-}
 
 function describeRecipient(r: Recipient): string {
   return r.kind === "person" ? r.id : r.kind === "group" ? `group ${r.name}` : r.kind === "manager" ? "the Managers" : "everyone who works the case";
@@ -1608,17 +1552,8 @@ function personJson(p: Person): { id: string; name?: string } {
   return p.name ? { id: p.id, name: p.name } : { id: p.id };
 }
 
-export function describeApprover(a: Approver): string {
-  return a.kind === "anyone" ? "approval from anyone who works the case" : a.kind === "manager" ? "a Manager's approval" : `approval from ${a.name}`;
-}
 
-function caseOf(attempt: string): string {
-  return attempt.split(".")[0]!;
-}
 
-function attemptNumber(attempt: string): number {
-  return Number(attempt.split(".")[1] ?? 1);
-}
 
 function isNode(value: unknown): value is Node {
   return typeof (value as { kind?: unknown }).kind === "string";
@@ -1628,4 +1563,9 @@ function newCaseId(): string {
   const time = Date.now().toString(36).padStart(9, "0");
   const random = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => (b % 36).toString(36)).join("");
   return `c_${time}${random}`;
+}
+
+function buildView(id: string, entries: EntryRecord[]): CaseView {
+  let turn = 0;
+  return viewOf(id, entries.map((e) => toEvent(e, () => ++turn)).filter((e): e is CaseEvent => e !== undefined));
 }

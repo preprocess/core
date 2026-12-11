@@ -2,8 +2,10 @@ export { anyone, automatic, defineAgent, group, manager, signOff, tool, SANDBOX_
 export type { AgentDefinition, Approver, Image, Completion, Skill, CompactionSettings, Network, SandboxSize, ToolContext, ToolDefinition } from "./agent.ts";
 export { schema, declarations } from "./schema.ts";
 export type { Fields, Lookup, Node, RuleContext, RuleValues, ValidateResult, Values } from "./schema.ts";
-export { createCore, Core, describeApprover } from "./runtime.ts";
-export type { CaseStatus, CaseView, CoreOptions, StartCaseRequest } from "./runtime.ts";
+export { createCore, Core } from "./runtime.ts";
+export { describeApprover, viewOf } from "./view.ts";
+export type { CoreOptions, StartCaseRequest } from "./runtime.ts";
+export type { CaseStatus, CaseView } from "./view.ts";
 export type { CaseEvent, RecordedEvent, WaitReason } from "./events.ts";
 export type { Status } from "./validation.ts";
 export type { CaseQuery, CaseRow, Memory, TeamMessage, WaitingOn } from "./index-db.ts";
