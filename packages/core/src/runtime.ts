@@ -54,6 +54,11 @@ export interface CoreOptions {
   readonly retry?: { readonly requestRetries?: number; readonly requestRetryDelayMs?: number; readonly waitMs?: number; readonly maxWaitMs?: number };
 }
 
+export interface AgentSummary {
+  readonly name: string;
+  readonly metadata: readonly { readonly name: string; readonly kind: string; readonly optional: boolean; readonly description?: string; readonly choices?: readonly string[] }[];
+}
+
 export interface StartCaseRequest {
   readonly agent: string;
   readonly metadata?: Record<string, unknown>;
@@ -88,6 +93,8 @@ interface LiveCase {
   lastEntry: number;
   turns: number;
   stopping: boolean;
+  /** The text of the answer the model is writing now, before it's recorded. */
+  partial?: string;
   /** A wake-up the agent set in this run. */
   wakeAt?: { at: number; reason: string };
   driving?: Promise<void>;
@@ -113,6 +120,27 @@ export class Core {
       if (agent.memories && !this.plugs.sql) throw new Error(`Agent "${agent.name}" has memories, which need the sql plug`);
       this.agents.set(agent.name, agent);
     }
+  }
+
+  /** A file of a case's current attempt: one of its input files, or one it made under `output/`. */
+  async caseFile(id: string, path: string): Promise<Uint8Array | undefined> {
+    id = await this.current(id);
+    if (!/^(input|output)\/[^\0]+$/.test(path) || path.split("/").some((p) => p === ".." || p === "." || p === "")) throw new Error(`Bad file path "${path}"`);
+    return this.plugs.files.get(id, path);
+  }
+
+  /** The loaded agents, with the metadata a case of each one takes. */
+  describeAgents(): AgentSummary[] {
+    return [...this.agents.values()].map((a) => ({
+      name: a.name,
+      metadata: Object.entries(a.metadata ?? {}).map(([name, node]) => ({
+        name,
+        kind: (node as Node).kind,
+        optional: (node as Node).isOptional,
+        ...((node as Node).description ? { description: (node as Node).description } : {}),
+        ...((node as Node).choices ? { choices: (node as Node).choices } : {}),
+      })),
+    }));
   }
 
   /** Starts a case. Returns once the case is recorded and its first run has started. */
@@ -532,6 +560,20 @@ export class Core {
     return { db, memory: row, agent: this.agents.get(row.agent) };
   }
 
+  private readonly partialListeners = new Map<string, Set<(text: string) => void>>();
+
+  /**
+   * Follows the answer the agent is writing, before it's recorded as a turn: its text so far, about every 100 ms, and
+   * "" once it's recorded. Returns a function that stops following.
+   */
+  onPartial(id: string, listener: (text: string) => void): () => void {
+    id = caseOf(id);
+    let set = this.partialListeners.get(id);
+    if (!set) this.partialListeners.set(id, (set = new Set()));
+    set.add(listener);
+    return () => set!.delete(listener);
+  }
+
   /** Follows a case's events as they are written. Returns a function that stops following. */
   events(id: string, listener: (event: CaseEvent) => void): () => void {
     id = caseOf(id);
@@ -732,7 +774,17 @@ export class Core {
     }
 
     const watch = await conversation.watch(ctx);
-    watch.start(() => this.pump(live));
+    watch.start((call) => {
+      if (call.kind === "value") {
+        const message = (call.value as { docs?: Record<string, { generation?: { message?: { content?: unknown } } }> }).docs?.["pi.live"]?.generation?.message;
+        const text = Array.isArray(message?.content) ? (message.content as { type: string; text?: string }[]).filter((c) => c.type === "text").map((c) => c.text ?? "").join("") : "";
+        if (text !== live.partial) {
+          live.partial = text;
+          for (const listener of this.partialListeners.get(caseOf(live.id)) ?? []) listener(text);
+        }
+      }
+      return this.pump(live);
+    });
     live.stopWatch = () => watch.stop();
     await this.pump(live);
     return live;
