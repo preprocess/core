@@ -20,7 +20,6 @@ import { MenuItem } from "@/components/ui/menu-item";
 import { Tooltip } from "@/components/ui/tooltip";
 import { SidebarUserFooter } from "@/components/sidebar-app/user-footer";
 import { useIcons, type IconComponent } from "@/lib/icon-context";
-import { fontWeights } from "@/lib/font-weight";
 import { cn } from "@/lib/utils";
 import { me, switchIdentity } from "@/app/session";
 import { useAgents, useCaseList } from "@/app/hooks";
@@ -80,10 +79,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Sidebar collapsible="none" variant="sidebar" bordered={false} className="!bg-transparent" style={{ width: SIDEBAR_WIDTH }}>
           <SidebarHeader>
             <div className="flex h-9 items-center gap-2 pl-1.5 pr-0.5">
-              <Mark />
-              <span className="min-w-0 flex-1 truncate text-[length:var(--fs-body,13px)] text-foreground" style={{ fontVariationSettings: fontWeights.semibold }}>
-                Preprocess
-              </span>
+              <Lockup className="min-w-0 flex-1 text-[15px]" />
               <Tooltip content="Collapse sidebar" shortcut="[" side="bottom">
                 <Button variant="ghost" size="icon-compact" aria-label="Collapse sidebar" onClick={toggle}>
                   <PanelLeft />
@@ -126,10 +122,25 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 }
 
-/** The Preprocess mark. */
-export function Mark({ className }: { className?: string }) {
+/**
+ * The Preprocess lockup: the mark, then "Preprocess" in Onest Medium at -0.06em. The mark is as tall as the font size,
+ * sits 0.22em before the word and 0.11em below the text's top, so its centre lines up with the cap height.
+ */
+export function Lockup({ className }: { className?: string }) {
   return (
-    <svg viewBox="0 0 150 116" fill="none" aria-hidden className={cn("h-[15px] w-auto shrink-0", className)}>
+    <span className={cn("inline-flex items-start leading-none text-foreground", className)} aria-label="Preprocess">
+      <Mark className="h-[1em] w-auto" style={{ marginTop: "0.11em", marginRight: "0.22em" }} />
+      <span aria-hidden style={{ fontFamily: "Onest, var(--font-sans)", fontWeight: 500, letterSpacing: "-0.06em" }}>
+        Preprocess
+      </span>
+    </span>
+  );
+}
+
+/** The Preprocess mark. Its width is 1.292 times its height. */
+export function Mark({ className, style }: { className?: string; style?: React.CSSProperties }) {
+  return (
+    <svg viewBox="0 0 150 116" fill="none" aria-hidden className={cn("shrink-0", className)} style={style}>
       <path d="M71.7635 71.6752C71.7635 52.6862 64.2027 34.475 50.7444 21.0477C37.2862 7.6205 19.0329 0.0771484 0 0.0771484C0 19.0661 7.56077 37.2774 21.019 50.7046C34.4773 64.1319 52.7306 71.6752 71.7635 71.6752Z" fill="#10B981" />
       <path d="M71.7635 71.6753C60.0012 71.6753 48.7207 76.3371 40.4035 84.6351C32.0863 92.9332 27.4137 104.188 27.4137 115.923C33.2378 115.923 39.0049 114.778 44.3856 112.555C49.7664 110.331 54.6555 107.072 58.7738 102.963C62.892 98.8543 66.1588 93.9765 68.3876 88.6081C70.6164 83.2398 71.7635 77.486 71.7635 71.6753Z" fill="#10B981" />
       <path d="M78.2366 71.6752C78.2366 52.6862 85.7973 34.475 99.2556 21.0477C112.714 7.6205 130.967 0.0771484 150 0.0771484C150 9.47954 148.144 18.7899 144.537 27.4766C140.931 36.1632 135.645 44.0561 128.981 50.7046C122.317 57.3531 114.406 62.627 105.699 66.2252C96.9925 69.8233 87.6607 71.6752 78.2366 71.6752Z" fill="#10B981" />
