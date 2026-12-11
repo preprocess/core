@@ -78,8 +78,8 @@ export function AppShell({ children }: { children: ReactNode }) {
             <motion.div key="full" className="absolute inset-y-0 left-0" style={{ width: SIDEBAR_WIDTH }} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -8, transition: spring.fast.exit }} transition={spring.moderate}>
         <Sidebar collapsible="none" variant="sidebar" bordered={false} className="!bg-transparent" style={{ width: SIDEBAR_WIDTH }}>
           <SidebarHeader>
-            <div className="flex h-9 items-center gap-2 pl-1.5 pr-0.5">
-              <Lockup className="min-w-0 flex-1 text-[15px]" />
+            <div className="flex h-11 items-center gap-2 pl-2 pr-0.5">
+              <Lockup className="min-w-0 flex-1 text-[19px]" />
               <Tooltip content="Collapse sidebar" shortcut="[" side="bottom">
                 <Button variant="ghost" size="icon-compact" aria-label="Collapse sidebar" onClick={toggle}>
                   <PanelLeft />
