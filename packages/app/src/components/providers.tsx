@@ -11,7 +11,7 @@ import { hugeiconsIcons } from "@/lib/icons-hugeicons";
 export function Providers({ children }: { children: React.ReactNode }) {
   return (
     <ThemeProvider defaultTheme="system">
-      <FluidProvider shape="sharp" size="default" icons={hugeiconsIcons}>
+      <FluidProvider shape="rounded" size="default" icons={hugeiconsIcons}>
         {children}
       </FluidProvider>
     </ThemeProvider>

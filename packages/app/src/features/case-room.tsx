@@ -259,9 +259,9 @@ function Files({ view, files }: { view: CaseView; files: readonly string[] }) {
   const all = [...files.map((f) => `input/${f}`), ...view.outputs];
   if (!all.length) return <Empty title="No files" body="This case started without files and hasn't made any yet." />;
   return (
-    <ul className="mx-auto max-w-3xl divide-y divide-border border-y border-border">
+    <ul className="mx-auto max-w-3xl divide-y divide-border overflow-hidden rounded-xl border border-border">
       {all.map((path) => (
-        <li key={path} className="flex items-center justify-between gap-4 py-2.5">
+        <li key={path} className="flex items-center justify-between gap-4 px-4 py-2.5">
           <span className="truncate font-mono text-[12px] text-foreground">{path}</span>
           <a className="text-[length:var(--fs-caption,12px)] text-[color:var(--fluid-accent)] hover:underline" href={client.fileUrl(view.id, path)} target="_blank" rel="noreferrer">
             Open
@@ -344,7 +344,7 @@ function TeamChat({ live, caseId }: { live: LiveCase; caseId: string }) {
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder="Message the team"
-            className="h-9 flex-1 border border-border bg-background px-3 text-[length:var(--fs-body,13px)] outline-none focus:border-[color:var(--fluid-accent)]"
+            className="h-9 flex-1 rounded-lg border border-border bg-background px-3 text-[length:var(--fs-body,13px)] outline-none focus:border-[color:var(--fluid-accent)]"
           />
           <Button disabled={!text.trim()}>Send</Button>
         </form>
@@ -355,7 +355,7 @@ function TeamChat({ live, caseId }: { live: LiveCase; caseId: string }) {
 
 function Card({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="flex flex-col gap-2 border border-[color:var(--fluid-accent)] p-3">
+    <div className="flex flex-col gap-2 rounded-xl border border-[color:var(--fluid-accent)] p-3">
       <div className="text-[length:var(--fs-caption,12px)] font-medium uppercase tracking-wide text-[color:var(--fluid-accent)]">{title}</div>
       {children}
     </div>

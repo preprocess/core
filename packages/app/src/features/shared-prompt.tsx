@@ -134,7 +134,7 @@ export function SharedPrompt({ caseId, doc, peers, disabled }: { caseId: string;
 
   return (
     <div className="flex flex-col gap-1.5">
-      <div className="relative border border-border bg-background focus-within:border-[color:var(--fluid-accent)]">
+      <div className="relative rounded-xl border border-border bg-background focus-within:border-[color:var(--fluid-accent)]">
         <textarea
           ref={area}
           value={value}
@@ -159,12 +159,12 @@ export function SharedPrompt({ caseId, doc, peers, disabled }: { caseId: string;
           {marks.map((m) => (
             <div key={m.id}>
               {m.boxes.map((b, i) => (
-                <div key={i} className="absolute opacity-25" style={{ left: b.left, top: b.top, width: b.width, height: b.height, background: m.color }} />
+                <div key={i} className="absolute rounded-[2px] opacity-25" style={{ left: b.left, top: b.top, width: b.width, height: b.height, background: m.color }} />
               ))}
               {m.caret && (
                 <div className="absolute" style={{ left: m.caret.left, top: m.caret.top, height: m.caret.height } as CSSProperties}>
                   <div className="h-full w-[2px]" style={{ background: m.color }} />
-                  <div className="absolute -top-4 left-0 whitespace-nowrap px-1 text-[10px] leading-4 text-white" style={{ background: m.color }}>
+                  <div className="absolute -top-4 left-0 whitespace-nowrap rounded px-1 text-[10px] leading-4 text-white" style={{ background: m.color }}>
                     {m.id}
                   </div>
                 </div>

@@ -142,7 +142,7 @@ function IconRail({ nav, current, onExpand, onNew }: { nav: Nav[]; current: (to:
   const icons = useIcons();
   const PanelLeft = icons["panel-left"];
   const { theme, setTheme } = useTheme();
-  const item = "relative flex size-9 items-center justify-center text-muted-foreground hover:bg-hover hover:text-foreground";
+  const item = "relative flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-hover hover:text-foreground";
   return (
     <nav aria-label="Primary navigation" className="flex h-svh w-[52px] shrink-0 flex-col items-center gap-1 py-2">
       <Tooltip content="Expand sidebar" shortcut="[" side="right">
@@ -160,7 +160,7 @@ function IconRail({ nav, current, onExpand, onNew }: { nav: Nav[]; current: (to:
         <Tooltip key={n.to} content={n.label} side="right">
           <Link to={n.to} aria-label={n.label} className={cn(item, current(n.to) && "bg-active text-foreground")}>
             <n.icon className="size-4" />
-            {n.badge ? <span className="absolute right-1 top-1 min-w-3.5 bg-[color:var(--fluid-accent)] px-0.5 text-center text-[9px] leading-3.5 text-white">{n.badge}</span> : null}
+            {n.badge ? <span className="absolute right-1 top-1 min-w-3.5 rounded-full bg-[color:var(--fluid-accent)] px-1 text-center text-[9px] leading-3.5 text-white">{n.badge}</span> : null}
           </Link>
         </Tooltip>
       ))}
