@@ -15,6 +15,7 @@ export default defineAgent({
     issueCreditNote: tool({
       description: "Issue a credit note to a customer",
       input: { customerId: schema.text(), amount: schema.number() },
+      output: { id: schema.text(), customerId: schema.text(), amount: schema.number() },
       approval: group("finance"),
       run: ({ customerId, amount }) => issueCreditNote(customerId, amount),
     }),

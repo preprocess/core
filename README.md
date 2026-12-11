@@ -18,7 +18,7 @@ Use another model with `PREPROCESS_MODEL`, for example `PREPROCESS_MODEL=openai/
 
 The agent runs in a [Gondolin](https://github.com/earendil-works/gondolin) micro-VM (its commands and its file tools alike), which needs QEMU: `brew install qemu` on macOS, `apt install qemu-utils qemu-system` on Debian or Ubuntu. Without it a case refuses to start and says so. To run tools straight on your machine instead, unisolated, add `--sandbox bare`.
 
-Stop with Ctrl-C at any point and pick the case up again with `pnpm preprocess resume examples/invoice-check/agent.ts <case-id>`. List cases with `pnpm preprocess list` (filters: `--status`, `--agent`, `--waiting-on <person>`, `--text`, `--meta key=value`). Read any case's record with `pnpm preprocess show <case-id>`; add `--full` to see everything the agent saw. A finished case keeps its whole folder under `.preprocess/files/<case-id>`.
+Stop with Ctrl-C at any point and pick the case up again with `pnpm preprocess resume examples/invoice-check/agent.ts <case-id>`. List cases with `pnpm preprocess list` (filters: `--status`, `--agent`, `--waiting-on <person>`, `--text`, `--meta key=value`). Read any case's record with `pnpm preprocess show <case-id>`; add `--full` to see everything the agent saw, or `--json` for scripts (`list --json` too). A case keeps its folder under `.preprocess/files/<case-id>.<attempt>`. If you change the agent while a case waits, `dev` and `resume` offer to run it again on the new code.
 
 ## Writing an agent
 
@@ -79,8 +79,8 @@ Fields: `group`, `list`, `text`, `number`, `boolean`, `date`, `file`, `formatted
 - **Custom images:** `sandbox: { image: await dockerfile(new URL("./Dockerfile", import.meta.url)) }` (`dockerfile` from `@preprocess/core/node`) runs the agent's sandbox from that Dockerfile; any base image works, private ones through `docker login`. The Gondolin sandbox builds it the first time a case needs it (`docker build`, then Gondolin turns the image into a VM), cached under `.preprocess/images/` by the Dockerfile's hash. It needs Docker, and on macOS `brew install e2fsprogs`. The bare sandbox refuses agents with an image.
 - A host can `stop` a run, `message` the agent (which picks a stopped or waiting case up again), `continue` past the turn limit, `answerApproval` and `signOff`. `preprocess dev` asks for each in the terminal.
 
-- **`call`** is a built-in tool: the agent calls `manager`, `anyone`, `group:<name>`, `starter` or someone who wrote in the case. The call is recorded and the notify plug tells them; they answer with a message.
-- **Code mode:** the agent can write short scripts that call its tools (`tools.<name>(args)`), through pi's code mode. Tools that can need approval aren't available to scripts. The code mode plug says where scripts run.
+- **`call`** is a built-in tool: the agent calls `manager`, `anyone`, `group:<name>`, `starter` or `person:<id>` for anyone who works the agent's cases. The call is recorded and the notify plug tells them; they answer with a message.
+- **Code mode:** the agent can write short scripts that call its tools (`tools.<name>(args)`), through pi's code mode. Scripts get the file tools and the agent's own tools, except ones that can need approval; the built-in case tools (`lookup`, `call`, `validate`, `wake`, `override`, `remember`) are for the agent only. A tool's `output` (fields or a schema node) types what scripts get back. The code mode plug says where scripts run.
 - **`skills`** are Agent Skills folders (a `SKILL.md` and its files), placed read-only under `skills/` in the sandbox; the prompt lists each skill's name and description. `skill(new URL("./skills/x", import.meta.url))` from `@preprocess/core/node` reads one.
 
 People and groups come from a people plug. The default reads `preprocess.config.ts` next to the agent (or in the current folder); without one, everyone may do everything:

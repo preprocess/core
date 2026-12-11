@@ -202,3 +202,11 @@ describe("fixes from PLAT-280", () => {
     expect(pass.statuses.price).toBeUndefined();
   });
 });
+
+describe("empty groups", () => {
+  it("reports an empty required group once, not each field inside it", async () => {
+    const root = schema.group({ vendor: schema.group({ name: schema.text(), address: schema.text(), taxId: schema.text() }), total: schema.number() });
+    const pass = await new Validator(root, opts()).pass(JSON.stringify({ vendor: null, total: 5 }), { final: true });
+    expect(pass.kind === "checked" && pass.statuses).toEqual({ vendor: { state: "required", message: "is required" } });
+  });
+});

@@ -16,12 +16,13 @@ const HELP = `preprocess: run agents on your machine
       Pick up a case: one whose process stopped, or one waiting for an approval, a sign-off, a continue or a message.
   preprocess again <agent.ts> <case-id> [--as <person>]
       Run a case again: an unfinished one gets a fresh attempt (<case-id>.2, ...); a finished one makes a new case.
-  preprocess list [--agent <name>] [--status <status>] [--waiting-on <person>] [--text <words>] [--meta key=value]...
+  preprocess list [--agent <name>] [--status <status>] [--waiting-on <person>] [--text <words>] [--meta key=value]... [--json]
       List cases, newest activity first.
   preprocess reindex
       Rebuild the case list from every case's record.
-  preprocess show <case-id> [--full]
+  preprocess show <case-id> [--full | --json]
       Print a case's record. --full prints everything the agent saw: prompts, messages, tool calls and full results.
+      --json prints the case (status, answers, events) as JSON.
   preprocess edit <agent.ts> <case-id> <path>=<value>... [--as <person>]
       Set answers as a person (values are JSON, else text). The agent can't change them, only ask to override.
   preprocess override accept|decline <agent.ts> <override-id> [--as <person>]
@@ -50,6 +51,7 @@ const { values, positionals } = parseArgs({
     dir: { type: "string" },
     help: { type: "boolean", short: "h" },
     full: { type: "boolean" },
+    json: { type: "boolean" },
     agent: { type: "string" },
     status: { type: "string" },
     "waiting-on": { type: "string" },
@@ -241,10 +243,10 @@ function printFull(entry: { id: unknown; kind: string; model?: readonly unknown[
   console.log(JSON.stringify(entry.model ?? entry.data ?? null, null, 2));
 }
 
-function summary(view: CaseView): void {
+function summary(view: CaseView, options: { answers?: boolean } = {}): void {
   console.log("");
   console.log(`Case ${view.id} (attempt ${view.attempt}): ${view.status}${view.waiting ? ` (${view.waiting.reason})` : ""}`);
-  if (Object.keys(view.answers).length > 0) {
+  if (options.answers !== false && Object.keys(view.answers).length > 0) {
     console.log(`Answers (version ${view.answersVersion}):`);
     for (const [k, v] of Object.entries(view.answers)) console.log(`  ${k}: ${short(v, 300)}`);
   }
@@ -254,9 +256,11 @@ function summary(view: CaseView): void {
 }
 
 let caseId = "";
+let interrupted = false;
 
 async function follow(core: ReturnType<typeof createCore>, id: string, agent: string): Promise<void> {
   process.once("SIGINT", async () => {
+    interrupted = true;
     console.log(`\nStopping. The case is kept; pick it up with: preprocess resume <agent.ts> ${id}`);
     await core.close();
     process.exit(130);
@@ -282,6 +286,8 @@ async function follow(core: ReturnType<typeof createCore>, id: string, agent: st
   };
   for (;;) {
     const view = await core.settled(id);
+    // Ctrl-C: the handler exits once the core is closed.
+    if (interrupted) return new Promise<void>(() => {});
     if (view.waiting?.reason === "time") {
       console.log(`  Waiting until ${new Date(view.waiting.until!).toISOString()}. Ctrl-C leaves; preprocess resume picks it up later.`);
       while ((await core.getCase(id)).waiting?.reason === "time") await new Promise((r) => setTimeout(r, 1000));
@@ -310,8 +316,13 @@ async function follow(core: ReturnType<typeof createCore>, id: string, agent: st
       }
       if (yes(await ask(`  Sign off version ${view.answersVersion} as ${person.id}? [y/n] `))) {
         await core.signOff(id, { by: person, answersVersion: view.answersVersion });
-        return summary(await core.getCase(id));
+        return summary(await core.getCase(id), { answers: false });
       }
+    }
+    if (view.waiting?.reason === "version_changed" && yes(await ask(`  The agent's code changed. Run the case again on the new code? [y/n] `))) {
+      const again = await core.runAgain(id, { by: person });
+      console.log(`▸ fresh attempt ${again.attempt}`);
+      continue;
     }
     if (view.waiting?.reason === "turn_limit" && yes(await ask(`  Let it continue? [y/n] `))) {
       await core.continue(id, { by: person });
@@ -420,6 +431,10 @@ if (command === "dev") {
     ...(values.text ? { text: values.text } : {}),
     ...(Object.keys(metadata).length ? { metadata } : {}),
   });
+  if (values.json) {
+    console.log(JSON.stringify(rows, null, 2));
+    process.exit(0);
+  }
   if (rows.length === 0) console.log("No cases.");
   for (const r of rows) {
     const when = new Date(r.updatedAt).toISOString().slice(0, 16).replace("T", " ");
@@ -525,6 +540,10 @@ if (command === "dev") {
   const id = args[0] ?? fail("Name the case");
   caseId = id;
   const core = createCore({ agents: [], plugs });
+  if (values.json) {
+    console.log(JSON.stringify(await core.getCase(id), null, 2));
+    process.exit(0);
+  }
   if (values.full) for (const entry of await core.entries(id)) printFull(entry);
   else for (const e of (await core.getCase(id)).events) print(e);
   summary(await core.getCase(id));

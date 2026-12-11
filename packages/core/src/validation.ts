@@ -81,8 +81,8 @@ export class Validator {
     const empties: { path: string; node: Node }[] = [];
     const walk = async (node: Node, value: unknown, path: string) => {
       if (EMPTY(value)) {
+        // An empty group is one problem, not one per field inside it.
         if (path) empties.push({ path, node });
-        if (node.kind === "group") for (const [name, child] of Object.entries(node.fields ?? {})) await walk(child, undefined, join(path, name));
         return;
       }
       const problem = await this.shapeProblem(node, value);
