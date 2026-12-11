@@ -1,4 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { spring } from "@/lib/springs";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { useTheme } from "next-themes";
 import {
@@ -26,6 +28,8 @@ import { Avatar } from "@/features/people";
 import { StartCaseDialog } from "@/features/start-case";
 
 const COLLAPSED_KEY = "preprocess.sidebar.collapsed";
+const SIDEBAR_WIDTH = 256;
+const RAIL_WIDTH = 52;
 
 type Nav = { to: "/inbox" | "/cases" | "/agents"; label: string; icon: IconComponent; badge?: number };
 
@@ -45,6 +49,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const icons = useIcons();
   const PanelLeft = icons["panel-left"];
+  const reduceMotion = useReducedMotion() ?? false;
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const inbox = useCaseList({ waitingOn: "me" });
   const [starting, setStarting] = useState(false);
@@ -58,11 +63,21 @@ export function AppShell({ children }: { children: ReactNode }) {
   const toggle = () => setCollapsed((c) => !c);
 
   return (
-    <SidebarProvider shortcut={null} className="h-svh overflow-hidden bg-background">
-      {collapsed ? (
-        <IconRail nav={nav} current={current} onExpand={toggle} onNew={() => setStarting(true)} live={inbox.connected} />
-      ) : (
-        <Sidebar collapsible="none" variant="sidebar" className="border-r border-border">
+    <SidebarProvider shortcut={null} className="h-svh overflow-hidden">
+      <motion.aside
+        initial={false}
+        animate={{ width: collapsed ? RAIL_WIDTH : SIDEBAR_WIDTH }}
+        transition={reduceMotion ? { duration: 0 } : spring.slow}
+        className="relative h-svh shrink-0 overflow-hidden border-r border-border bg-[color:var(--app-sidebar)]"
+      >
+        <AnimatePresence initial={false}>
+          {collapsed ? (
+            <motion.div key="rail" className="absolute inset-y-0 left-0" style={{ width: RAIL_WIDTH }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: spring.fast.exit }} transition={spring.moderate}>
+              <IconRail nav={nav} current={current} onExpand={toggle} onNew={() => setStarting(true)} live={inbox.connected} />
+            </motion.div>
+          ) : (
+            <motion.div key="full" className="absolute inset-y-0 left-0" style={{ width: SIDEBAR_WIDTH }} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -8, transition: spring.fast.exit }} transition={spring.moderate}>
+        <Sidebar collapsible="none" variant="sidebar" bordered={false} className="!bg-transparent" style={{ width: SIDEBAR_WIDTH }}>
           <SidebarHeader>
             <div className="flex h-9 items-center gap-2 pl-1.5 pr-0.5">
               <OrgTile />
@@ -102,8 +117,11 @@ export function AppShell({ children }: { children: ReactNode }) {
             <UserMenu />
           </SidebarFooter>
         </Sidebar>
-      )}
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{children}</main>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </motion.aside>
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[color:var(--app-canvas)]">{children}</main>
       <StartCaseDialog open={starting} onOpenChange={setStarting} agents={agents} />
     </SidebarProvider>
   );
@@ -127,7 +145,7 @@ function IconRail({ nav, current, onExpand, onNew, live }: { nav: Nav[]; current
   const { theme, setTheme } = useTheme();
   const item = "relative flex size-9 items-center justify-center text-muted-foreground hover:bg-hover hover:text-foreground";
   return (
-    <nav aria-label="Primary navigation" className="flex h-svh w-[52px] shrink-0 flex-col items-center gap-1 border-r border-border bg-sidebar py-2">
+    <nav aria-label="Primary navigation" className="flex h-svh w-[52px] shrink-0 flex-col items-center gap-1 py-2">
       <Tooltip content="Expand sidebar" shortcut="[" side="right">
         <button type="button" aria-label="Expand sidebar" className={item} onClick={onExpand}>
           <PanelLeft className="size-4" />

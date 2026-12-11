@@ -1004,3 +1004,12 @@ html {
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
 }
+
+/* The app's two planes: the sidebar always sits on a different surface from the canvas. */
+:root {
+  --app-sidebar: #f2f2f1;
+  --app-canvas: var(--background);
+}
+.dark {
+  --app-sidebar: #171717;
+}
