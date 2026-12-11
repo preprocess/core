@@ -7,6 +7,8 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { configPeople, createCore, describeApprover, type AgentDefinition, type CaseEvent, type CaseView, type Config, type Recipient } from "@preprocess/core";
 import { localPlugs } from "@preprocess/core/node";
+import { createServer } from "@preprocess/server";
+import { serveFetch } from "./http.ts";
 
 const HELP = `preprocess: run agents on your machine
 
@@ -16,6 +18,8 @@ const HELP = `preprocess: run agents on your machine
       Pick up a case: one whose process stopped, or one waiting for an approval, a sign-off, a continue or a message.
   preprocess again <agent.ts> <case-id> [--as <person>]
       Run a case again: an unfinished one gets a fresh attempt (<case-id>.2, ...); a finished one makes a new case.
+  preprocess serve <agent.ts>... [--port <port>]
+      Serve the API and a live page for these agents (default port 4400). Open it with ?as=<person>.
   preprocess list [--agent <name>] [--status <status>] [--waiting-on <person>] [--text <words>] [--meta key=value]... [--json]
       List cases, newest activity first.
   preprocess reindex
@@ -52,6 +56,7 @@ const { values, positionals } = parseArgs({
     help: { type: "boolean", short: "h" },
     full: { type: "boolean" },
     json: { type: "boolean" },
+    port: { type: "string" },
     agent: { type: "string" },
     status: { type: "string" },
     "waiting-on": { type: "string" },
@@ -415,6 +420,26 @@ if (command === "dev") {
   });
   await follow(core, result.id, agent.name);
   process.exit(0);
+} else if (command === "serve") {
+  if (args.length === 0) fail("Name at least one agent file");
+  const agents = await Promise.all(args.map(loadAgent));
+  const core = createCore({ agents, plugs: await withConfig(args[0]) });
+  const app = createServer({ core });
+  const dist = dirname(new URL(import.meta.url).pathname);
+  const [html, script] = await Promise.all([readFile(join(dist, "page.html"), "utf8"), readFile(join(dist, "page.js"), "utf8")]);
+  app.get("/", (c) => c.html(html));
+  app.get("/page.js", (c) => c.body(script, 200, { "content-type": "text/javascript; charset=utf-8" }));
+  app.get("/agents", (c) => c.json(agents.map((a) => a.name)));
+  for (const row of await core.listCases({ status: "running" }).catch(() => [])) await core.resume(row.id).catch(() => {});
+  await core.wakeDue().catch(() => {});
+  const port = Number(values.port ?? 4400);
+  const server = await serveFetch((request) => app.fetch(request), port);
+  console.log(`Serving ${agents.map((a) => a.name).join(", ")} at ${server.url}/?as=${person.id}`);
+  process.once("SIGINT", async () => {
+    server.close();
+    await core.close();
+    process.exit(130);
+  });
 } else if (command === "list") {
   const core = createCore({ agents: [], plugs });
   const metadata: Record<string, string | number | boolean> = {};
