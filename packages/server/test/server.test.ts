@@ -52,10 +52,10 @@ describe("the server", () => {
     faux.setResponses([call("pay", { amount: 5 })]);
     const { id } = await client().startCase({ agent: "srv" });
     const seen: CaseView[] = [];
-    const a = client().followCase(id, (v) => seen.push(v));
+    const a = client().followCase(id, { onView: (v) => seen.push(v) });
     const waiting = await until(() => seen.find((v) => v.waiting?.reason === "approval"));
     const b: CaseView[] = [];
-    const sb = client("kim").followCase(id, (v) => b.push(v));
+    const sb = client("kim").followCase(id, { onView: (v) => b.push(v) });
     faux.setResponses([writeAnswers({ total: 3 }), say("Done.")]);
     await client().answerApproval(id, waiting.approvals[0]!.id, true);
     await until(() => (seen.at(-1)?.status === "finished" && b.at(-1)?.status === "finished" ? true : undefined));
@@ -73,7 +73,7 @@ describe("the server", () => {
     faux.setResponses([writeAnswers({ total: 1 }), say("Done.")]);
     const { id } = await client().startCase({ agent: "srv" });
     let final: CaseView | undefined;
-    const s = client().followCase(id, (v) => (final = v));
+    const s = client().followCase(id, { onView: (v) => (final = v) });
     await until(() => (final?.status === "finished" ? final : undefined));
     s.close();
     const mid = final!.events[2]!;
@@ -96,7 +96,7 @@ describe("the server", () => {
     faux.setResponses([call("pay", { amount: 5 })]);
     const { id } = await client().startCase({ agent: "srv" });
     let latest: CaseView | undefined;
-    const s = client().followCase(id, (v) => (latest = v));
+    const s = client().followCase(id, { onView: (v) => (latest = v) });
     await until(() => (latest?.waiting?.reason === "approval" ? latest : undefined));
     faux.setResponses([writeAnswers({ total: 9 }), say("Done.")]);
     await client().runAgain(id);
@@ -114,5 +114,43 @@ describe("the server", () => {
     const { id } = await client().startCase({ agent: "srv" });
     await until(() => (rows.find((r) => r.id === id && r.status === "finished") ? true : undefined));
     s.close();
+  });
+});
+
+describe("presence and the shared draft", () => {
+  it("merges edits from two people, shows who's there, and sends as whoever pressed send", async () => {
+    const Y = await import("yjs");
+    const { toBase64, fromBase64 } = await import("../src/presence.ts");
+    const { faux, client } = setup();
+    faux.setResponses([call("pay", { amount: 5 })]);
+    const { id } = await client().startCase({ agent: "srv" });
+    const docs = { sam: new Y.Doc(), kim: new Y.Doc() };
+    const peers: Record<string, string[]> = { sam: [], kim: [] };
+    const views: Record<string, CaseView | undefined> = {};
+    const subs = (["sam", "kim"] as const).map((who) =>
+      client(who).followCase(id, {
+        onView: (v) => (views[who] = v),
+        onPresence: (m) => (m.kind === "draft" ? Y.applyUpdate(docs[who], fromBase64(m.update), "server") : (peers[who] = m.peers.map((p) => p.id).sort())),
+      }),
+    );
+    await until(() => (peers.sam.length === 2 && peers.kim.length === 2 ? true : undefined));
+    expect(peers.sam).toEqual(["kim", "sam"]);
+    for (const who of ["sam", "kim"] as const) {
+      docs[who].on("update", (u: Uint8Array, origin: unknown) => origin !== "server" && void client(who).presence(id, { draft: toBase64(u) }));
+    }
+    docs.sam.getText("draft").insert(0, "Check the ");
+    await until(() => (docs.kim.getText("draft").toString() === "Check the " ? true : undefined));
+    docs.kim.getText("draft").insert(10, "discount");
+    await until(() => (docs.sam.getText("draft").toString() === "Check the discount" ? true : undefined));
+    await until(() => (views.sam?.waiting?.reason === "approval" ? true : undefined));
+    faux.setResponses([writeAnswers({ total: 1 }), say("Done.")]);
+    expect(await client("kim").sendDraft(id)).toEqual({ text: "Check the discount" });
+    await until(() => (docs.sam.getText("draft").toString() === "" ? true : undefined));
+    await expect(client("sam").sendDraft(id)).rejects.toThrow("The draft is empty");
+    await until(() => (views.sam?.events.some((e) => e.type === "person.message") ? true : undefined));
+    expect(views.sam!.events.find((e) => e.type === "person.message")).toMatchObject({ by: { id: "kim" }, text: "Check the discount" });
+    subs[1]!.close();
+    await until(() => (peers.sam.length === 1 ? true : undefined));
+    subs[0]!.close();
   });
 });

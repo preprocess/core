@@ -103,7 +103,13 @@ The agent works in a case folder: `input/` holds the case's files, `case/answers
 
 `@preprocess/server/client` follows both and folds a case's events with `viewOf` from `@preprocess/core/view`, the same fold the server uses, so every tab shows the same state. Identity is a development one for now (`?as=<person>`); a host passes its own `identify`.
 
-`pnpm preprocess serve examples/invoice-check/agent.ts` serves the API and a bare live page at http://localhost:4400/?as=chip.
+A case's stream also carries what isn't recorded: the answer the agent is writing (`partial`), and presence: who's on the case, the shared agent-chat draft (a Yjs document; `POST /presence` sends updates and the sender's cursor, `POST /send` sends the draft as the caller's message), team-chat typing and new team messages.
+
+## The web app
+
+`@preprocess/app` is a TanStack Router app on [Fluid Functionalism](https://www.fluidfunctionalism.com) components (Base UI, sharp, HugeIcons, system theme, accent `#10B981`). `pnpm preprocess serve examples/invoice-check/agent.ts` serves it with the API at http://localhost:4400/?as=chip; `pnpm --filter @preprocess/app dev` runs it with hot reload against a running `serve`.
+
+It has a live case list ("Waiting on me", all cases, per agent), new cases, and a case page: the agent chat as it's written, approval and sign-off cards, answers with their problems, stop, continue and run again, a team chat with typing, and who's on the case. The agent chat's box is one draft everyone on the case edits together, with each other's cursors; whoever sends is the sender.
 
 ## Running it in your own system
 

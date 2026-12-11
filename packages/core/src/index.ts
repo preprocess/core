@@ -4,7 +4,7 @@ export { schema, declarations } from "./schema.ts";
 export type { Fields, Lookup, Node, RuleContext, RuleValues, ValidateResult, Values } from "./schema.ts";
 export { createCore, Core } from "./runtime.ts";
 export { describeApprover, viewOf } from "./view.ts";
-export type { CoreOptions, StartCaseRequest } from "./runtime.ts";
+export type { AgentSummary, CoreOptions, StartCaseRequest } from "./runtime.ts";
 export type { CaseStatus, CaseView } from "./view.ts";
 export type { CaseEvent, RecordedEvent, WaitReason } from "./events.ts";
 export type { Status } from "./validation.ts";

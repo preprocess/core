@@ -1,6 +1,16 @@
-import type { CaseEvent, CaseRow, CaseView } from "@preprocess/core";
+import type { AgentSummary, CaseEvent, CaseRow, CaseView, TeamMessage } from "@preprocess/core";
 import { viewOf } from "@preprocess/core/view";
 import type { CaseStreamMessage } from "./index.ts";
+import type { PresenceMessage } from "./presence.ts";
+
+export type { Peer, PresenceMessage } from "./presence.ts";
+
+export interface CaseHandlers {
+  readonly onView?: (view: CaseView) => void;
+  readonly onPartial?: (text: string) => void;
+  readonly onPresence?: (message: PresenceMessage) => void;
+  readonly onStatus?: (connected: boolean) => void;
+}
 
 export interface ClientOptions {
   /** The server's origin, such as http://localhost:4400. Empty for the same origin. */
@@ -36,6 +46,7 @@ export function createClient(options: ClientOptions = {}) {
   const enc = encodeURIComponent;
 
   return {
+    listAgents: () => call<AgentSummary[]>("GET", "/api/agents"),
     listCases: (query: Record<string, string> = {}) => call<CaseRow[]>("GET", `/api/cases?${new URLSearchParams(query)}`),
     getCase: (id: string) => call<CaseView>("GET", `/api/cases/${enc(id)}`),
     startCase: (body: { agent: string; metadata?: Record<string, unknown>; files?: { name: string; base64: string }[] }) => call<{ id: string }>("POST", "/api/cases", body),
@@ -48,46 +59,67 @@ export function createClient(options: ClientOptions = {}) {
     answerOverride: (id: string, overrideId: string, accept: boolean) => call("POST", `/api/cases/${enc(id)}/overrides`, { overrideId, accept }),
     runAgain: (id: string) => call<{ id: string; attempt?: string }>("POST", `/api/cases/${enc(id)}/again`, {}),
 
-    /** Calls `onView` with the case's state after every event, from the first event on. */
-    followCase(id: string, onView: (view: CaseView) => void, onStatus?: (connected: boolean) => void): Subscription {
+    /**
+     * Follows a case: `onView` gets its state after every event, `onPartial` the answer the agent is writing, and
+     * `onPresence` the shared draft's updates and who's on the case.
+     */
+    followCase(id: string, handlers: CaseHandlers): Subscription {
       let attempt = "";
       let events: CaseEvent[] = [];
       let cursor = "";
-      return stream(doFetch, () => url(`/api/cases/${enc(id)}/events`, cursor ? { after: cursor } : {}), onStatus, (name, data, sseId) => {
+      return stream(doFetch, () => url(`/api/cases/${enc(id)}/events`, cursor ? { after: cursor } : {}), handlers.onStatus, (_name, data, sseId) => {
         const message = JSON.parse(data) as CaseStreamMessage;
+        if (message.kind === "partial") return handlers.onPartial?.(message.text);
+        if (message.kind === "presence") return handlers.onPresence?.(message.presence);
         if (sseId) cursor = sseId;
-        if (message.kind === "attempt") {
-          if (message.attempt !== attempt) (attempt = message.attempt), (events = []);
-          return;
-        }
         if (message.attempt !== attempt) (attempt = message.attempt), (events = []);
+        if (message.kind === "attempt") return;
         if (events.length && events[events.length - 1]!.entry >= message.event.entry) return;
         events = [...events, message.event];
-        void name;
-        if (events[0]?.type === "case.started") onView(viewOf(attempt, events));
+        if (events[0]?.type === "case.started") handlers.onView?.(viewOf(attempt, events));
       });
     },
 
-    /** Calls `onRows` with the case list, then again whenever a row changes. A reconnect fetches the list again. */
+    /** Sends a Yjs update to the shared draft, the caller's selection in it, or whether they're typing in the team chat. */
+    presence: (id: string, body: { draft?: string; cursor?: { anchor: string; head: string } | null; typingTeam?: boolean }) => call("POST", `/api/cases/${enc(id)}/presence`, body),
+    /** Sends the shared draft as the caller's message. */
+    sendDraft: (id: string) => call<{ text: string }>("POST", `/api/cases/${enc(id)}/send`, {}),
+    teamChat: (id: string) => call<TeamMessage[]>("GET", `/api/cases/${enc(id)}/team`),
+    postTeam: (id: string, text: string) => call<TeamMessage>("POST", `/api/cases/${enc(id)}/team`, { text }),
+
+    /**
+     * Calls `onRows` with the case list for a query, then again whenever a case changes. The list is fetched again on
+     * each change (at most every 150 ms), so which rows match stays the server's call.
+     */
     followList(query: Record<string, string>, onRows: (rows: CaseRow[]) => void, onStatus?: (connected: boolean) => void): Subscription {
-      let rows: CaseRow[] = [];
-      const load = async () => {
-        rows = await call<CaseRow[]>("GET", `/api/cases?${new URLSearchParams(query)}`);
-        onRows(rows);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let closed = false;
+      const load = () => {
+        if (timer || closed) return;
+        timer = setTimeout(async () => {
+          timer = undefined;
+          try {
+            const rows = await call<CaseRow[]>("GET", `/api/cases?${new URLSearchParams(query)}`);
+            if (!closed) onRows(rows);
+          } catch {}
+        }, 150);
       };
-      return stream(
+      const sub = stream(
         doFetch,
         () => url("/api/cases/changes"),
         (connected) => {
-          if (connected) void load();
+          if (connected) load();
           onStatus?.(connected);
         },
-        (_name, data) => {
-          const row = JSON.parse(data) as CaseRow;
-          rows = [row, ...rows.filter((r) => r.id !== row.id)].sort((a, b) => b.updatedAt - a.updatedAt);
-          onRows(rows);
-        },
+        () => load(),
       );
+      return {
+        close() {
+          closed = true;
+          clearTimeout(timer);
+          sub.close();
+        },
+      };
     },
   };
 }

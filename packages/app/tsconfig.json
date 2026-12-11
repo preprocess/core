@@ -3,12 +3,14 @@
     "target": "es2023",
     "module": "esnext",
     "moduleResolution": "bundler",
+    "jsx": "react-jsx",
     "strict": true,
-    "noUncheckedIndexedAccess": true,
     "noEmit": true,
     "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
     "lib": ["es2023", "dom", "dom.iterable"],
-    "allowImportingTsExtensions": true
+    "types": ["vite/client"],
+    "paths": { "@/*": ["./src/*"] }
   },
-  "include": ["main.ts"]
+  "include": ["src"]
 }

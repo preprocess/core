@@ -11,12 +11,13 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && esbuild page/main.ts --bundle --format=esm --platform=browser --outfile=dist/page.js --log-level=warning && cp page/index.html dist/page.html",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p page/tsconfig.json",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "echo no tests"
   },
   "dependencies": {
     "@preprocess/core": "workspace:*",
-    "@preprocess/server": "workspace:*"
+    "@preprocess/server": "workspace:*",
+    "@preprocess/app": "workspace:*"
   }
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
+import { createRequire } from "node:module";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -19,7 +20,7 @@ const HELP = `preprocess: run agents on your machine
   preprocess again <agent.ts> <case-id> [--as <person>]
       Run a case again: an unfinished one gets a fresh attempt (<case-id>.2, ...); a finished one makes a new case.
   preprocess serve <agent.ts>... [--port <port>]
-      Serve the API and a live page for these agents (default port 4400). Open it with ?as=<person>.
+      Serve the API and the web app for these agents (default port 4400). Open it with ?as=<person>.
   preprocess list [--agent <name>] [--status <status>] [--waiting-on <person>] [--text <words>] [--meta key=value]... [--json]
       List cases, newest activity first.
   preprocess reindex
@@ -425,11 +426,20 @@ if (command === "dev") {
   const agents = await Promise.all(args.map(loadAgent));
   const core = createCore({ agents, plugs: await withConfig(args[0]) });
   const app = createServer({ core });
-  const dist = dirname(new URL(import.meta.url).pathname);
-  const [html, script] = await Promise.all([readFile(join(dist, "page.html"), "utf8"), readFile(join(dist, "page.js"), "utf8")]);
-  app.get("/", (c) => c.html(html));
-  app.get("/page.js", (c) => c.body(script, 200, { "content-type": "text/javascript; charset=utf-8" }));
-  app.get("/agents", (c) => c.json(agents.map((a) => a.name)));
+  // The web app's build, with every other path falling back to its index.html.
+  const appDir = join(dirname(createRequire(import.meta.url).resolve("@preprocess/app/package.json")), "dist");
+  if (!existsSync(join(appDir, "index.html"))) fail(`The web app isn't built (${appDir}); run pnpm build`);
+  const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json", ".mjs": "text/javascript; charset=utf-8" };
+  app.get("*", async (c) => {
+    const path = decodeURIComponent(new URL(c.req.url).pathname);
+    const file = resolve(appDir, `.${path}`);
+    const inside = file.startsWith(appDir + "/") && existsSync(file) && statSync(file).isFile();
+    const target = inside ? file : join(appDir, "index.html");
+    return c.body(new Uint8Array(await readFile(target)), 200, {
+      "content-type": TYPES[extname(target)] ?? "application/octet-stream",
+      "cache-control": inside && path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
+    });
+  });
   for (const row of await core.listCases({ status: "running" }).catch(() => [])) await core.resume(row.id).catch(() => {});
   await core.wakeDue().catch(() => {});
   const port = Number(values.port ?? 4400);
