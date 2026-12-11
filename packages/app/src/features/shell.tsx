@@ -78,8 +78,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             <motion.div key="full" className="absolute inset-y-0 left-0" style={{ width: SIDEBAR_WIDTH }} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -8, transition: spring.fast.exit }} transition={spring.moderate}>
         <Sidebar collapsible="none" variant="sidebar" bordered={false} className="!bg-transparent" style={{ width: SIDEBAR_WIDTH }}>
           <SidebarHeader>
-            <div className="flex h-11 items-center gap-2 pl-2 pr-0.5">
-              <Lockup className="min-w-0 flex-1 text-[19px]" />
+            <div className="flex h-10 items-center gap-2 pl-1 pr-0.5">
+              <OrgTile />
+              <span className="min-w-0 flex-1 truncate text-[length:var(--fs-body,13px)] font-semibold text-foreground">{ORG.name}</span>
               <Tooltip content="Collapse sidebar" shortcut="[" side="bottom">
                 <Button variant="ghost" size="icon-compact" aria-label="Collapse sidebar" onClick={toggle}>
                   <PanelLeft />
@@ -122,18 +123,13 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 }
 
-/**
- * The Preprocess lockup: the mark, then "Preprocess" in Onest Medium at -0.06em. The mark is as tall as the font size,
- * sits 0.22em before the word and 0.11em below the top of the text's line box (normal line height), which puts its
- * centre on the centre of the capitals.
- */
-export function Lockup({ className }: { className?: string }) {
+/** The organization: its logo in a tile. The logo and name are the org's own; until orgs exist, Preprocess's. */
+const ORG = { name: "Preprocess" };
+
+export function OrgTile({ size = 24 }: { size?: number }) {
   return (
-    <span className={cn("inline-flex items-start text-foreground", className)} aria-label="Preprocess">
-      <Mark className="h-[1em] w-auto" style={{ marginTop: "0.11em", marginRight: "0.22em" }} />
-      <span aria-hidden style={{ fontFamily: "Onest, var(--font-sans)", fontWeight: 500, letterSpacing: "-0.06em", lineHeight: "normal" }}>
-        Preprocess
-      </span>
+    <span className="flex shrink-0 items-center justify-center rounded-md border border-border bg-background" style={{ width: size, height: size }}>
+      <Mark className="h-[52%] w-auto" />
     </span>
   );
 }
@@ -158,8 +154,13 @@ function IconRail({ nav, current, onExpand, onNew }: { nav: Nav[]; current: (to:
   return (
     <nav aria-label="Primary navigation" className="flex h-svh w-[52px] shrink-0 flex-col items-center gap-1 py-2">
       <Tooltip content="Expand sidebar" shortcut="[" side="right">
-        <button type="button" aria-label="Expand sidebar" className={item} onClick={onExpand}>
-          <PanelLeft className="size-4" />
+        <button type="button" aria-label="Expand sidebar" className={cn(item, "group/logo mb-1 hover:bg-transparent")} onClick={onExpand}>
+          <span className="transition-opacity duration-100 group-hover/logo:opacity-0 group-focus-visible/logo:opacity-0">
+            <OrgTile size={28} />
+          </span>
+          <span className="absolute inset-0 flex items-center justify-center rounded-lg opacity-0 transition-opacity duration-100 group-hover/logo:bg-hover group-hover/logo:opacity-100 group-focus-visible/logo:opacity-100">
+            <PanelLeft className="size-4 -scale-x-100" />
+          </span>
         </button>
       </Tooltip>
       <Tooltip content="New case" side="right">

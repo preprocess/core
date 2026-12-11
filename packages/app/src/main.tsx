@@ -1,5 +1,4 @@
 import "@fontsource-variable/inter/opsz.css";
-import "@fontsource/onest/500.css";
 import "./styles.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
