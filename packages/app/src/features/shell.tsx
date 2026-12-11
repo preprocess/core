@@ -128,7 +128,7 @@ const ORG = { name: "Preprocess" };
 
 export function OrgTile({ size = 30 }: { size?: number }) {
   return (
-    <span className="flex shrink-0 items-center justify-center rounded-lg bg-background" style={{ width: size, height: size }}>
+    <span className="flex shrink-0 items-center justify-center rounded-lg bg-hover" style={{ width: size, height: size }}>
       <Mark className="h-[50%] w-auto" />
     </span>
   );
