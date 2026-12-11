@@ -124,13 +124,14 @@ export function AppShell({ children }: { children: ReactNode }) {
 
 /**
  * The Preprocess lockup: the mark, then "Preprocess" in Onest Medium at -0.06em. The mark is as tall as the font size,
- * sits 0.22em before the word and 0.11em below the text's top, so its centre lines up with the cap height.
+ * sits 0.22em before the word and 0.11em below the top of the text's line box (normal line height), which puts its
+ * centre on the centre of the capitals.
  */
 export function Lockup({ className }: { className?: string }) {
   return (
-    <span className={cn("inline-flex items-start leading-none text-foreground", className)} aria-label="Preprocess">
+    <span className={cn("inline-flex items-start text-foreground", className)} aria-label="Preprocess">
       <Mark className="h-[1em] w-auto" style={{ marginTop: "0.11em", marginRight: "0.22em" }} />
-      <span aria-hidden style={{ fontFamily: "Onest, var(--font-sans)", fontWeight: 500, letterSpacing: "-0.06em" }}>
+      <span aria-hidden style={{ fontFamily: "Onest, var(--font-sans)", fontWeight: 500, letterSpacing: "-0.06em", lineHeight: "normal" }}>
         Preprocess
       </span>
     </span>
