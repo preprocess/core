@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { automatic, createCore, defineAgent, schema } from "../src/index.ts";
 import { call, say, setup, writeAnswers } from "./helpers.ts";
 
-const run = process.env.SKIP_GONDOLIN ? describe.skip : describe;
+// CI runs this file in its own step, before the rest (IMAGE_TEST_ALONE skips it in the full run).
+const run = process.env.SKIP_GONDOLIN || process.env.IMAGE_TEST_ALONE ? describe.skip : describe;
 
 run("a custom image", () => {
   it("builds the agent's Dockerfile once and runs the case in it", async () => {

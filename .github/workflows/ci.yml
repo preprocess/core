@@ -23,6 +23,11 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      # The custom-image test boots a VM from a freshly built image; it runs alone, before the rest.
+      - name: Custom image test
+        run: pnpm --filter @preprocess/core exec vitest run test/image.test.ts
       - run: pnpm test
+        env:
+          IMAGE_TEST_ALONE: "1"
       - name: Main entry bundles for Cloudflare Workers
         run: node scripts/check-workers.mjs
