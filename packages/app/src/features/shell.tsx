@@ -73,18 +73,17 @@ export function AppShell({ children }: { children: ReactNode }) {
         <AnimatePresence initial={false}>
           {collapsed ? (
             <motion.div key="rail" className="absolute inset-y-0 left-0" style={{ width: RAIL_WIDTH }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: spring.fast.exit }} transition={spring.moderate}>
-              <IconRail nav={nav} current={current} onExpand={toggle} onNew={() => setStarting(true)} live={inbox.connected} />
+              <IconRail nav={nav} current={current} onExpand={toggle} onNew={() => setStarting(true)} />
             </motion.div>
           ) : (
             <motion.div key="full" className="absolute inset-y-0 left-0" style={{ width: SIDEBAR_WIDTH }} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -8, transition: spring.fast.exit }} transition={spring.moderate}>
         <Sidebar collapsible="none" variant="sidebar" bordered={false} className="!bg-transparent" style={{ width: SIDEBAR_WIDTH }}>
           <SidebarHeader>
             <div className="flex h-9 items-center gap-2 pl-1.5 pr-0.5">
-              <OrgTile />
+              <Mark />
               <span className="min-w-0 flex-1 truncate text-[length:var(--fs-body,13px)] text-foreground" style={{ fontVariationSettings: fontWeights.semibold }}>
                 Preprocess
               </span>
-              <LiveDot live={inbox.connected} />
               <Tooltip content="Collapse sidebar" shortcut="[" side="bottom">
                 <Button variant="ghost" size="icon-compact" aria-label="Collapse sidebar" onClick={toggle}>
                   <PanelLeft />
@@ -127,19 +126,19 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 }
 
-function OrgTile() {
-  return <span className="flex size-5 shrink-0 items-center justify-center bg-[color:var(--fluid-accent)] text-[11px] font-semibold text-white">P</span>;
-}
-
-function LiveDot({ live }: { live: boolean }) {
+/** The Preprocess mark. */
+export function Mark({ className }: { className?: string }) {
   return (
-    <Tooltip content={live ? "Live" : "Reconnecting…"} side="bottom">
-      <span className={cn("mx-1 size-1.5 shrink-0 rounded-full", live ? "bg-[color:var(--fluid-accent)]" : "bg-amber-500")} />
-    </Tooltip>
+    <svg viewBox="0 0 150 116" fill="none" aria-hidden className={cn("h-[15px] w-auto shrink-0", className)}>
+      <path d="M71.7635 71.6752C71.7635 52.6862 64.2027 34.475 50.7444 21.0477C37.2862 7.6205 19.0329 0.0771484 0 0.0771484C0 19.0661 7.56077 37.2774 21.019 50.7046C34.4773 64.1319 52.7306 71.6752 71.7635 71.6752Z" fill="#10B981" />
+      <path d="M71.7635 71.6753C60.0012 71.6753 48.7207 76.3371 40.4035 84.6351C32.0863 92.9332 27.4137 104.188 27.4137 115.923C33.2378 115.923 39.0049 114.778 44.3856 112.555C49.7664 110.331 54.6555 107.072 58.7738 102.963C62.892 98.8543 66.1588 93.9765 68.3876 88.6081C70.6164 83.2398 71.7635 77.486 71.7635 71.6753Z" fill="#10B981" />
+      <path d="M78.2366 71.6752C78.2366 52.6862 85.7973 34.475 99.2556 21.0477C112.714 7.6205 130.967 0.0771484 150 0.0771484C150 9.47954 148.144 18.7899 144.537 27.4766C140.931 36.1632 135.645 44.0561 128.981 50.7046C122.317 57.3531 114.406 62.627 105.699 66.2252C96.9925 69.8233 87.6607 71.6752 78.2366 71.6752Z" fill="#10B981" />
+      <path d="M78.2366 71.6753C84.0607 71.6753 89.8277 72.8198 95.2085 75.0434C100.589 77.2671 105.478 80.5263 109.597 84.6351C113.715 88.7439 116.982 93.6217 119.21 98.9901C121.439 104.358 122.586 110.112 122.586 115.923C110.824 115.923 99.5435 111.261 91.2263 102.963C82.9091 94.665 78.2366 83.4105 78.2366 71.6753Z" fill="#10B981" />
+    </svg>
   );
 }
 
-function IconRail({ nav, current, onExpand, onNew, live }: { nav: Nav[]; current: (to: string) => boolean; onExpand: () => void; onNew: () => void; live: boolean }) {
+function IconRail({ nav, current, onExpand, onNew }: { nav: Nav[]; current: (to: string) => boolean; onExpand: () => void; onNew: () => void }) {
   const icons = useIcons();
   const PanelLeft = icons["panel-left"];
   const { theme, setTheme } = useTheme();
@@ -166,7 +165,6 @@ function IconRail({ nav, current, onExpand, onNew, live }: { nav: Nav[]; current
         </Tooltip>
       ))}
       <div className="mt-auto flex flex-col items-center gap-1">
-        <span className={cn("size-1.5 rounded-full", live ? "bg-[color:var(--fluid-accent)]" : "bg-amber-500")} />
         <Tooltip content="Theme" side="right">
           <button type="button" aria-label="Theme" className={item} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
             {theme === "dark" ? <icons.moon className="size-4" /> : <icons.sun className="size-4" />}
